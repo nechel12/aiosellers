@@ -72,6 +72,27 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["aiosellers"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/aiosellers",
+    "/tests",
+    "/examples",
+    "/docs",
+    "/scripts",
+    "/pyproject.toml",
+    "/uv.lock",
+    "/.python-version",
+    "/README.md",
+    "/README.ru.md",
+    "/CHANGELOG.md",
+    "/RELEASING.md",
+    "/CONTRIBUTING.md",
+    "/CODE_OF_CONDUCT.md",
+    "/SECURITY.md",
+    "/LICENSE",
+    "/NOTICE",
+]
+
 [tool.mypy]
 python_version = "3.12"
 check_untyped_defs = true

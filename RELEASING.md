@@ -1,26 +1,30 @@
 # Releasing
 
-The release workflow builds the distribution for version tags. A tag build
-publishes to PyPI only when the repository variable `PYPI_PUBLISH` is `true`
-and Trusted Publishing is configured.
+The release workflow builds distribution artifacts for version tags and manual
+dispatches. Manual dispatch builds without publishing by default. Publishing
+requires a verified signed release tag `vX.Y.Z` matching the package version,
+explicit publication enablement, and configured Trusted Publishing.
 
 1. **Prepare**
    - Update `CHANGELOG.md`: move `[Unreleased]` items under the new version and
      add the release date.
    - Bump `version` in `pyproject.toml` and run `uv lock` so `uv.lock` matches.
    - Run `uv run ruff check .`, `uv run ruff format --check .`,
-     `uv run mypy aiosellers` and `uv run pytest -q`.
+     `uv run mypy aiosellers examples`, and the offline coverage checks:
+     `uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=json:coverage.json`
+     followed by `uv run python scripts/check_coverage.py`.
 
 2. **Verify locally**
    - `uv build`
    - Inspect `dist/`: the wheel must contain `aiosellers/`, `py.typed` and the
-     metadata must point at this fork (`aiosellers-nechel12`).
+     metadata must point at this fork (`aiosellers-nechel12`) and include
+     LICENSE and NOTICE.
    - Install the wheel in a clean environment and import every adapter:
 
 ```sh
 python -m venv /tmp/aiosellers-check
 /tmp/aiosellers-check/bin/pip install dist/*.whl
-/tmp/aiosellers-check/bin/python -c "from aiosellers import FunPay, Playerok, GGsel, SellerHub"
+/tmp/aiosellers-check/bin/python -I -c "from aiosellers import FunPay, Playerok, GGsel, SellerHub"
 ```
 
 On Windows, use a temporary directory and the `Scripts\python.exe` /
@@ -40,9 +44,9 @@ On Windows, use a temporary directory and the `Scripts\python.exe` /
      for the `nechel12/aiosellers` repository, workflow `publish.yml`, environment
      `pypi`.
    - Set the GitHub repository variable `PYPI_PUBLISH=true` when the publisher is
-     configured. The tag workflow then builds and publishes the wheel; a normal
-     tag without the variable only builds and runs the checks.
-   - Alternatively, run `uv publish` locally with a PyPI token.
+     configured. The tag workflow requires a matching, signed version tag;
+     without publication enablement, it builds and checks the artifacts without
+     publishing.
    - Verify the published version on PyPI and the README badges.
 
 5. **Rollback**

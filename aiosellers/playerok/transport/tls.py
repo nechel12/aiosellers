@@ -10,6 +10,7 @@ import httpx
 
 from ...core.exceptions import ConfigurationError
 from ...core.retry import retry_after_seconds
+from ...core.tls_integrity import validate_tls_library
 from ..core.config import PlayerokConfig
 from ..core.constants import CLOUDFLARE_SIGNATURES
 from ..core.exceptions import (
@@ -64,6 +65,7 @@ class PlayerokTransport:
     def __init__(self, access_token: str | None = None, config: PlayerokConfig | None = None):
         # Lazy import so `aiosellers.playerok` can be imported without optional deps installed
         # (useful for tooling/tests in environments without network access).
+        validate_tls_library()
         from tls_requests import AsyncClient  # type: ignore
 
         self._access_token = access_token or os.getenv("PLAYEROK_ACCESS_TOKEN")

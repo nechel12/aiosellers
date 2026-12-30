@@ -21,19 +21,22 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run mypy aiosellers
-      - run: uv run pytest -q --cov=aiosellers --cov-report=term-missing --cov-fail-under=65
+      - run: uv run mypy aiosellers examples
+      - run: uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=term-missing --cov-report=json:coverage.json
+      - run: uv run python scripts/check_coverage.py
       - if: matrix.python-version == '3.12'
         run: uv build
       - if: matrix.python-version == '3.12'
         run: |
           python -m venv /tmp/aiosellers-wheel
           /tmp/aiosellers-wheel/bin/pip install dist/*.whl
-          /tmp/aiosellers-wheel/bin/python -c "from aiosellers import FunPay, Playerok, GGsel, SellerHub"
+          /tmp/aiosellers-wheel/bin/python -I -c "import aiosellers; from aiosellers import FunPay, Playerok, GGsel, SellerHub; assert 'site-packages' in aiosellers.__file__"

@@ -7,7 +7,7 @@ import logging
 import random
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -42,6 +42,7 @@ _WS_URL = "wss://ws.playerok.com/graphql"
 _WS_ACK_TIMEOUT = 15.0
 _WS_RECONNECT_INITIAL = 1.0
 _WS_RECONNECT_MAX = 30.0
+_RESYNC_RETRY_DELAY = 5.0
 _EVENT_BUFFER_SIZE = 256
 _STOP = object()
 _DRIFT_WARNED: set[tuple[str, str]] = set()
@@ -241,6 +242,8 @@ class EventListener:
         self._needs_resync = False
         self._chats: dict[str, ChatSchema] = {}
         self.chat_subscriptions: dict[str, str] = {}
+        self._pending_completes: list[str] = []
+        self._send_lock = asyncio.Lock()
         self._control_subscriptions: dict[str, tuple[str, str, dict[str, Any]]] = {}
         self._possible_new_chat = asyncio.Event()
         self._stop = asyncio.Event()
@@ -289,7 +292,12 @@ class EventListener:
             and not getattr(schema, "users", None)
         ):
             schema = schema.model_copy(update={"users": previous.users})
+        # Cache only a bounded set of recent chat schemas; a later frame can
+        # refetch an evicted schema by its subscription's chat id.
+        self._chats.pop(schema.id, None)
         self._chats[schema.id] = schema
+        while len(self._chats) > self.state_limit:
+            self._chats.pop(next(iter(self._chats)))
         return schema
 
     async def _named_schema(self, schema: ChatSchema) -> ChatSchema:
@@ -611,7 +619,7 @@ class EventListener:
 
     async def listen(
         self, *, messages: bool = True, reviews: bool = True
-    ) -> AsyncIterator[PlayerokEvent]:
+    ) -> AsyncGenerator[PlayerokEvent, None]:
         if not messages and not reviews:
             return
         while not self._stop.is_set():
@@ -747,10 +755,36 @@ class EventListener:
                             },
                         }
                     )
-                    ack_deadline = asyncio.get_running_loop().time() + _WS_ACK_TIMEOUT
+                    loop = asyncio.get_running_loop()
+                    ack_deadline = loop.time() + _WS_ACK_TIMEOUT
+                    resync_deadline = 0.0
                     while not self._stop.is_set():
                         if connected:
-                            raw = await ws.recv()
+                            if self._needs_resync:
+                                remaining = resync_deadline - loop.time()
+                                if remaining > 0:
+                                    try:
+                                        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                                    except TimeoutError:
+                                        continue
+                                else:
+                                    self._needs_resync = False
+                                    for event in await self._resync():
+                                        yield event
+                                    await self._save_state()
+                                    resync_deadline = loop.time() + _RESYNC_RETRY_DELAY
+                                    continue
+                            else:
+                                # Another producer may flag recovery while this
+                                # task is waiting on an otherwise idle socket.
+                                # Cancelling recv on timeout is supported by
+                                # websockets and does not lose a partial frame.
+                                try:
+                                    raw = await asyncio.wait_for(
+                                        ws.recv(), timeout=_RESYNC_RETRY_DELAY
+                                    )
+                                except TimeoutError:
+                                    continue
                         else:
                             remaining = ack_deadline - asyncio.get_running_loop().time()
                             if remaining <= 0:
@@ -770,8 +804,9 @@ class EventListener:
                                 state = "connected"
                                 yield ConnectionStatusEvent(self.client, "connected")
                             if self._needs_resync:
-                                events.extend(await self._resync())
                                 self._needs_resync = False
+                                events.extend(await self._resync())
+                                resync_deadline = loop.time() + _RESYNC_RETRY_DELAY
                         for event in events:
                             yield event
                         await self._save_state()
@@ -795,6 +830,8 @@ class EventListener:
                 logger.debug("WebSocket connection dropped", exc_info=True)
             finally:
                 self._ws = None
+                # A closed socket has already released its subscriptions.
+                self._pending_completes.clear()
 
             if self._stop.is_set():
                 break
@@ -817,8 +854,10 @@ class EventListener:
             raise
         except Exception:
             logger.warning("Playerok resync after reconnect failed", exc_info=True)
+            self._needs_resync = True
             return []
         if page is None:
+            self._needs_resync = True
             return []
 
         now = datetime.now(timezone.utc)
@@ -835,7 +874,8 @@ class EventListener:
             except (asyncio.CancelledError, AuthError):
                 raise
             except Exception:
-                logger.debug("Playerok resync failed for chat %s", chat_schema.id, exc_info=True)
+                self._needs_resync = True
+                logger.warning("Playerok resync failed for chat %s", chat_schema.id, exc_info=True)
         return events
 
     async def _new_chat_events(self) -> AsyncIterator[PlayerokEvent]:
@@ -959,7 +999,10 @@ class EventListener:
             if cursor is not None:
                 kwargs["after_cursor"] = cursor
             page = await self._raw().chats.get_chat_messages(chat_id, **kwargs)
-            if page is None or not page.messages:
+            if page is None:
+                self._needs_resync = True
+                break
+            if not page.messages:
                 break
             for message in page.messages:
                 collected.setdefault(message.id, message)
@@ -1017,7 +1060,8 @@ class EventListener:
             except AuthError:
                 raise
             except Exception:
-                logger.debug("Playerok resync failed for message %s", message.id, exc_info=True)
+                self._needs_resync = True
+                logger.warning("Playerok resync failed for message %s", message.id, exc_info=True)
         return events
 
     async def _on_chat_updated(self, data: dict[str, Any]) -> list[PlayerokEvent]:
@@ -1121,9 +1165,12 @@ class EventListener:
         while len(self.known_chat_ids) > self.state_limit:
             old = self._known_chat_order.popleft()
             self.known_chat_ids.discard(old)
+            self._chats.pop(old, None)
             for sub_id, known in list(self.chat_subscriptions.items()):
                 if known == old:
                     self.chat_subscriptions.pop(sub_id, None)
+                    if self._ws is not None:
+                        self._pending_completes.append(sub_id)
 
     def _remember_review_id(self, review_id: str) -> None:
         if not review_id or review_id in self._review_seen_ids:
@@ -1354,6 +1401,21 @@ class EventListener:
         )
 
     async def _send(self, frame: dict[str, Any]) -> None:
+        async with self._send_lock:
+            while self._pending_completes:
+                sub_id = self._pending_completes.pop(0)
+                await self._send_one({"type": "complete", "id": sub_id})
+            if (
+                frame.get("type") == "subscribe"
+                and frame.get("payload", {}).get("operationName") == "chatMessageCreated"
+                and frame.get("id") not in self.chat_subscriptions
+            ):
+                # A concurrent producer evicted this chat while this frame
+                # waited for the send lock. Do not recreate the old subscription.
+                return
+            await self._send_one(frame)
+
+    async def _send_one(self, frame: dict[str, Any]) -> None:
         raw = json.dumps(frame)
         self.sent.append(raw)
         if len(self.sent) > self.sent_history_limit:

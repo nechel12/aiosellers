@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
+from ..core.exceptions import RequestFailedError
 from ..schemas import (
     PriceUpdateResponse,
     ProductDataResponse,
@@ -76,7 +79,19 @@ class RawProductService:
             json_body=items,
             retry=False,
         )
-        return PriceUpdateResponse.model_validate(data if isinstance(data, dict) else {})
+        if not isinstance(data, dict):
+            raise RequestFailedError("GGsel returned an unexpected price-update payload")
+        try:
+            response = PriceUpdateResponse.model_validate(data)
+        except ValidationError as exc:
+            raise RequestFailedError(
+                "GGsel returned an invalid price-update acknowledgement"
+            ) from exc
+        if response.task_id is None or (
+            isinstance(response.task_id, str) and not response.task_id.strip()
+        ):
+            raise RequestFailedError("GGsel did not acknowledge the price update with a task id")
+        return response
 
     async def task_status(self, task_id: int | str) -> TaskStatusResponse:
         data = await self._transport.request(

@@ -93,6 +93,14 @@ class OrderAPI:
         include_closed: bool = True,
         include_refunded: bool = True,
     ) -> tuple[str | None, builtins.list[Order]]:
+        """Return a whole server page and its opaque continuation cursor.
+
+        ``limit`` is a soft page-size hint: the server does not expose a page
+        size parameter, so a page is never truncated. Use iter(limit=...) for
+        an exact total limit. A non-positive limit does not fetch.
+        """
+        if limit is not None and limit <= 0:
+            return cursor, []
         if side is OrderSide.PURCHASE:
             cursor, rows = await self._require().orders.purchases(cursor)
         else:
@@ -114,8 +122,6 @@ class OrderAPI:
             allowed.add(OrderStatuses.REFUNDED)
             allowed.add(OrderStatuses.PARTIALLY_REFUNDED)
         rows = [row for row in rows if row.status in allowed]
-        if limit is not None and limit > 0:
-            rows = rows[:limit]
         return cursor, [self._from_shortcut(row) for row in rows]
 
     async def iter(self, *, side: OrderSide = OrderSide.SALE, **filters) -> AsyncIterator[Order]:
@@ -124,9 +130,14 @@ class OrderAPI:
         if limit is not None and limit <= 0:
             return
         yielded = 0
+        seen_cursors = {cursor} if cursor else set()
         while True:
             page_limit = None if limit is None else max(1, limit - yielded)
             cursor, rows = await self.list(side=side, cursor=cursor, limit=page_limit, **filters)
+            if cursor and cursor in seen_cursors:
+                raise RequestFailedError("Repeated orders continuation cursor")
+            if cursor:
+                seen_cursors.add(cursor)
             for row in rows:
                 yield row
                 yielded += 1

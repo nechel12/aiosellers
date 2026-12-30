@@ -88,4 +88,14 @@ class RawChatService:
             json_body={"message": message},
             retry=False,
         )
-        return SendMessageResponse.model_validate(data if isinstance(data, dict) else {})
+        if not isinstance(data, dict) or data.get("retval") is None:
+            raise RequestFailedError("GGsel returned an unexpected send-message payload")
+        try:
+            response = SendMessageResponse.model_validate(data)
+        except ValidationError as exc:
+            raise RequestFailedError(
+                "GGsel returned an invalid send-message acknowledgement"
+            ) from exc
+        if response.retval is None or response.retval < 0:
+            raise RequestFailedError("GGsel did not acknowledge sending the message")
+        return response

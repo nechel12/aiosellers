@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 from typing import TYPE_CHECKING, AsyncIterator
 
+from ..core.exceptions import RequestFailedError
 from ..entities.chat import Chat, ChatMessage
 from ..schemas import ChatItem, ChatMessageSchema
 
@@ -110,12 +111,14 @@ class ChatAPI:
         count = min(100, max(1, limit))
         collected: dict[int, ChatMessageSchema] = {}
         cursor_to = to_id
+        cursor_from = from_id
+        forward = newer is True or (from_id is not None and newer is not False)
         while len(collected) < limit:
             rows = await raw.history(
                 chat_id,
-                from_id=from_id,
+                from_id=cursor_from,
                 to_id=cursor_to,
-                newer=newer,
+                newer=True if forward and cursor_from is not None else newer,
                 count=count,
             )
             if not rows:
@@ -125,17 +128,23 @@ class ChatAPI:
                 collected[row.id] = row
             if len(collected) == before:
                 break
-            oldest = min((row.id for row in rows), default=None)
-            if oldest is None or oldest <= 1:
-                break
-            if from_id is not None or newer:
-                break
-            cursor_to = oldest - 1
+            if forward:
+                newest = max(row.id for row in rows)
+                if cursor_from is not None and newest <= cursor_from:
+                    break
+                cursor_from = newest
+            else:
+                oldest = min(row.id for row in rows)
+                if oldest <= 1 or (cursor_to is not None and oldest > cursor_to):
+                    break
+                cursor_to = oldest - 1
         messages = [self._to_message(row, int(chat_id)) for row in collected.values()]
         messages.sort(key=lambda message: message.id)
-        return messages[-limit:] if limit else messages
+        return messages[:limit] if forward else messages[-limit:] if limit else messages
 
     async def send(self, chat_id: int | str, text: str) -> None:
         if not text.strip():
             raise ValueError("Message text must not be empty")
-        await self._client._require_raw().chats.send_message(chat_id, text)
+        response = await self._client._require_raw().chats.send_message(chat_id, text)
+        if response.retval is None or response.retval < 0:
+            raise RequestFailedError("GGsel did not acknowledge sending the message")

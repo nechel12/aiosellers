@@ -76,6 +76,23 @@ pip install "git+https://github.com/nechel12/aiosellers.git"
 
 Append `@<tag-or-commit>` to pin a GitHub install.
 
+### Native TLS library
+
+The TLS wrapper uses a platform-specific native library. For controlled or
+offline deployments, obtain the binary for your OS and architecture from the
+official wrapper release, verify its digest independently against a trusted
+release source, then provision the file before starting a client:
+
+```bash
+export TLS_LIBRARY_PATH="/absolute/path/to/verified/native-library"
+export AIOSELLERS_TLS_SHA256="<trusted SHA-256 digest (64 hex characters)>"
+```
+
+Replace both placeholders. With the digest configured, the library verifies the
+local binary before loading it. Without strict digest verification, the
+historical wrapper behavior (including downloading its native binary if needed)
+remains available. Never supply these settings from untrusted input.
+
 ## Documentation
 
 - [API overview](https://github.com/nechel12/aiosellers/blob/main/docs/API.md) — public entry points and modules.
@@ -108,8 +125,8 @@ confine the read target with `AIOSELLERS_MEDIA_ROOTS`:
 ```bash
 # colon-separated (os.pathsep) list of allowed directories
 export AIOSELLERS_MEDIA_ROOTS="/srv/app/media"
-# empty value: no local path is opened at all
-export AIOSELLERS_MEDIA_ROOTS=""
+# Alternatively, disable all local paths (instead of the preceding setting):
+# export AIOSELLERS_MEDIA_ROOTS=""
 ```
 
 The variable is optional: unset keeps the historical behaviour of opening any
@@ -119,6 +136,8 @@ readable path. With it set, paths outside the listed roots raise
 All adapters accept an optional `proxy` URL:
 
 ```python
+from aiosellers import FunPay, FunPayClientConfig, GGsel, GGselClientConfig, Playerok, PlayerokClientConfig
+
 FunPay(FunPayClientConfig(golden_key="...", proxy="http://user:pass@proxy:8080"))
 Playerok(PlayerokClientConfig(access_token="...", proxy="http://proxy:8080"))
 GGsel(GGselClientConfig(api_key="...", seller_id=123456, proxy="http://proxy:8080"))
@@ -257,7 +276,11 @@ Pass a `StateStore` in the client config to keep chat cursors, processed message
 IDs and order statuses across process restarts. Without a store, listeners
 still emit live events but rebuild their starting state on every launch.
 Recovery is bounded by the adapter's history and polling limits; keep event
-handlers idempotent.
+handlers idempotent. Use only one active listener/checkpoint owner per platform
+account across all clients, processes and hubs. Listeners sharing the same
+account and state key are not supported concurrently. A checkpoint is not a
+transactional acknowledgement of application side effects; even unbuffered
+consumption cannot guarantee exactly-once delivery.
 
 ```python
 import asyncio
@@ -295,6 +318,14 @@ snapshot is ignored with a warning, and a failed write never stops polling.
 ## Examples
 
 Runnable samples are in [`examples/`](https://github.com/nechel12/aiosellers/tree/main/examples).
+They require real credentials and connect to the platforms. The examples do not
+intentionally mutate accounts by default: transaction and deal examples never
+cancel transactions or change deal status. Bot and review samples print what
+they would send unless explicitly run with `--send-replies`, which sends real
+messages/review responses. Add application-level idempotency before using live
+replies. The backtest example only prints history retrieved via the API; it is
+not an offline simulator. Library `backtest_messages()` dispatches registered
+handlers, which can perform real writes.
 
 | Script | What it does |
 |:-------|:-------------|
@@ -302,17 +333,17 @@ Runnable samples are in [`examples/`](https://github.com/nechel12/aiosellers/tre
 | [`playerok_chats.py`](https://github.com/nechel12/aiosellers/blob/main/examples/playerok_chats.py) | Unread chats and latest messages |
 | [`playerok_deals.py`](https://github.com/nechel12/aiosellers/blob/main/examples/playerok_deals.py) | Paid and sent deals |
 | [`playerok_market.py`](https://github.com/nechel12/aiosellers/blob/main/examples/playerok_market.py) | Search items and average price |
-| [`playerok_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/playerok_bot.py) | Commands and deal events |
+| [`playerok_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/playerok_bot.py) | Log commands and deal events; optional chat replies |
 | [`transactions.py`](https://github.com/nechel12/aiosellers/blob/main/examples/transactions.py) | Pending transactions and cards |
 | [`funpay_account.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_account.py) | Profile, balance, transactions |
 | [`funpay_orders.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_orders.py) | Sales and an order card |
 | [`funpay_chats.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_chats.py) | Chats and message history |
 | [`funpay_lots.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_lots.py) | Lots |
-| [`funpay_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_bot.py) | New order and a chat reply |
-| [`funpay_reviews.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_reviews.py) | Reply to a new review |
-| [`funpay_backtest.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_backtest.py) | Replay saved chat history |
+| [`funpay_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_bot.py) | Log paid sales and chat events; optional chat replies |
+| [`funpay_reviews.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_reviews.py) | Log new reviews; optional review replies |
+| [`funpay_backtest.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_backtest.py) | Read existing chat history from the API and print events |
 | [`ggsel_account.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_account.py) | Balance and receipts |
-| [`ggsel_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_bot.py) | Chat replies and new sales |
+| [`ggsel_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_bot.py) | Log chat events and sales; optional chat replies |
 
 ```bash
 uv run python examples/playerok_account.py
@@ -391,10 +422,10 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy aiosellers
+uv run mypy aiosellers examples
 uv run pytest -q --cov=aiosellers --cov-fail-under=65
 
-uv run python examples/funpay_account.py
+# Build locally without accessing a marketplace.
 uv build
 ```
 

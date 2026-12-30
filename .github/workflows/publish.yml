@@ -19,31 +19,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
+      - if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_pypi }}
+        run: python scripts/verify_release.py
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run mypy aiosellers
-      - run: uv run pytest -q --cov=aiosellers --cov-report=term-missing --cov-fail-under=65
+      - run: uv run mypy aiosellers examples
+      - run: uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=term-missing --cov-report=json:coverage.json
+      - run: uv run python scripts/check_coverage.py
       - run: uv build
-      - uses: actions/upload-artifact@v7
+      - run: |
+          python -m venv /tmp/aiosellers-wheel
+          /tmp/aiosellers-wheel/bin/pip install dist/*.whl
+          /tmp/aiosellers-wheel/bin/python -I -c "import aiosellers; from aiosellers import FunPay, Playerok, GGsel, SellerHub; assert 'site-packages' in aiosellers.__file__"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist/
 
   pypi:
     needs: build
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_pypi) || (github.event_name == 'push' && vars.PYPI_PUBLISH == 'true') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/') && ((github.event_name == 'workflow_dispatch' && inputs.publish_pypi) || (github.event_name == 'push' && vars.PYPI_PUBLISH == 'true')) }}
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

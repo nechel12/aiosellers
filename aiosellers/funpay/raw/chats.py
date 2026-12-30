@@ -7,7 +7,12 @@ from weakref import WeakValueDictionary
 
 from bs4 import BeautifulSoup
 
-from ..exceptions import ImageUploadError, MessageNotDeliveredError, RequestFailedError
+from ..exceptions import (
+    ImageUploadError,
+    MessageDeliveryUncertainError,
+    MessageNotDeliveredError,
+    RequestFailedError,
+)
 from ..parsers.chats import parse_history
 from ..transport.tls import response_json, response_text
 from .base import RawBase
@@ -37,8 +42,12 @@ class RawChats(RawBase):
                 headers={"x-requested-with": "XMLHttpRequest"},
             )
             data = response_json(response)
-            chat = data.get("chat") or {}
-            messages = chat.get("messages") or []
+            chat = data.get("chat") if isinstance(data, dict) else None
+            if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list):
+                raise RequestFailedError(
+                    "Invalid chat history response", body=response_text(response)
+                )
+            messages = chat["messages"]
             if not messages:
                 return []
             node = chat.get("node") or {}
@@ -94,9 +103,14 @@ class RawChats(RawBase):
 
         lock = self._send_locks.setdefault(str(chat_id), asyncio.Lock())
 
-        async def run():
-            async with lock:
-                before = await self._node_message_id(chat_id)
+        # Retry only the read-only preflight and reconciliation. Once the write
+        # has been attempted, any ambiguous transport/confirmation failure must
+        # never cause it to be issued again.
+        async with lock:
+            before = await self._call(lambda: self._node_message_id(chat_id))
+            if before is None:
+                raise RequestFailedError("Cannot establish chat watermark before sending")
+            try:
                 payload = await self.transport.request(
                     "POST",
                     "runner/",
@@ -107,18 +121,28 @@ class RawChats(RawBase):
                     headers={"content-type": "application/x-www-form-urlencoded; charset=UTF-8"},
                 )
                 data = response_json(payload)
-                try:
-                    return self._sent_message(data, chat_id)
-                except MessageNotDeliveredError:
-                    resp = data.get("response") if isinstance(data, dict) else None
-                    if not isinstance(resp, dict) or resp.get("error"):
-                        raise
-                    found = await self._message_after(chat_id, before)
-                    if found is None:
-                        raise
-                    return found
-
-        return await self._call(run)
+            except Exception as exc:
+                raise MessageDeliveryUncertainError(
+                    "Message delivery is uncertain; reconcile before resending", chat_id
+                ) from exc
+            resp = data.get("response") if isinstance(data, dict) else None
+            if isinstance(resp, dict) and resp.get("error"):
+                raise MessageNotDeliveredError(str(resp["error"]), chat_id)
+            try:
+                found = self._sent_message(data, chat_id, before, text, image_id)
+                if found is None:
+                    found = await self._retry(
+                        lambda: self._message_after(chat_id, before, text, image_id)
+                    )
+            except Exception as exc:
+                raise MessageDeliveryUncertainError(
+                    "Message confirmation failed; reconcile before resending", chat_id
+                ) from exc
+            if found is None:
+                raise MessageDeliveryUncertainError(
+                    "No unambiguous sent message found; reconcile before resending", chat_id
+                )
+            return found
 
     async def _node_message_id(self, chat_id: int | str) -> int | None:
         account_id = self.transport.account_id
@@ -131,7 +155,7 @@ class RawChats(RawBase):
         payload = await RawAccount(self.transport).runner_poll(
             [{"type": "chat_bookmarks", "id": account_id, "tag": random_tag(), "data": False}]
         )
-        html = ""
+        html = None
         for obj in payload.get("objects") or []:
             if obj.get("type") != "chat_bookmarks":
                 continue
@@ -140,34 +164,77 @@ class RawChats(RawBase):
             if isinstance(candidate, str):
                 html = candidate
             break
-        if not isinstance(html, str):
-            return None
+        if not isinstance(html, str) or not str(chat_id).isdigit():
+            # Named chats may not have a numeric bookmark yet. Use a valid
+            # latest history page rather than pretending that it has no history.
+            history = await self.history(chat_id, 9999999999999999999, retry=False)
+            return max((item.id for item in history), default=0)
         wanted = int(chat_id)
         for shortcut in parse_bookmarks(html, self_id=account_id):
             if shortcut.id == wanted:
                 return shortcut.node_message_id
-        return None
+        history = await self.history(chat_id, 9999999999999999999, retry=False)
+        return max((item.id for item in history), default=0)
 
-    async def _message_after(self, chat_id: int | str, before: int | None):
+    def _matching_sent(
+        self,
+        messages,
+        before: int | None,
+        text: str | None,
+        image_id: int | None,
+    ):
+        """Return a unique, own message newer than the preflight watermark."""
+        own_id = self.transport.account_id
+        if not own_id or before is None:
+            return None
+        matches = {}
+        for item in messages:
+            if item.author_id != own_id or item.id <= (before or 0):
+                continue
+            if image_id is None:
+                if item.image_link is not None or item.text != (text or "").strip():
+                    continue
+            else:
+                if not item.image_link:
+                    continue
+                # A different manual image may appear in the same runner
+                # response. Require the exact uploaded file ID; without it
+                # delivery is uncertain rather than a false confirmation.
+                if getattr(item, "image_id", None) != image_id:
+                    continue
+            matches[item.id] = item
+        if len(matches) > 1:
+            raise MessageDeliveryUncertainError(
+                "Multiple matching own messages; reconcile before resending",
+                next(iter(matches.values())).chat_id,
+            )
+        return next(iter(matches.values()), None)
+
+    async def _message_after(
+        self, chat_id: int | str, before: int | None, text: str | None, image_id: int | None
+    ):
         if before is None:
             return None
         node = await self._node_message_id(chat_id)
         if node is None or node <= before:
             return None
         history = await self.history(chat_id, node + 1, retry=False)
-        self_id = self.transport.account_id or 0
-        own = [item for item in history if item.id > before and item.author_id == self_id]
-        if not own:
-            return None
-        return max(own, key=lambda item: item.id)
+        return self._matching_sent(history, before, text, image_id)
 
-    def _sent_message(self, payload: dict, chat_id: int | str):
+    def _sent_message(
+        self,
+        payload: dict,
+        chat_id: int | str,
+        before: int | None,
+        text: str | None,
+        image_id: int | None,
+    ):
         resp = payload.get("response") if isinstance(payload, dict) else None
-        body = json.dumps(payload) if isinstance(payload, dict) else ""
-        if not isinstance(resp, dict):
-            raise MessageNotDeliveredError(None, chat_id, body=body)
-        if resp.get("error"):
-            raise MessageNotDeliveredError(str(resp.get("error")), chat_id, body=body)
+        if not isinstance(resp, dict) or resp.get("error"):
+            return None
+        # A direct runner object still needs a preflight watermark to exclude
+        # stale messages; the response may contain more than the sent message.
+        parsed = []
         for obj in payload.get("objects") or []:
             if obj.get("type") != "chat_node":
                 continue
@@ -176,17 +243,17 @@ class RawChats(RawBase):
             idents = {node.get("id"), node.get("name"), obj.get("id")}
             if chat_id not in idents and str(chat_id) not in {str(item) for item in idents}:
                 continue
-            parsed = parse_history(
-                data.get("messages") or [],
-                chat_id,
-                self_id=self.transport.account_id or 0,
-                self_username=self.transport.username,
-                interlocutor_id=None,
-                interlocutor_name=None,
+            parsed.extend(
+                parse_history(
+                    data.get("messages") or [],
+                    chat_id,
+                    self_id=self.transport.account_id or 0,
+                    self_username=self.transport.username,
+                    interlocutor_id=None,
+                    interlocutor_name=None,
+                )
             )
-            if parsed:
-                return max(parsed, key=lambda item: item.id)
-        raise MessageNotDeliveredError(None, chat_id, body=body)
+        return self._matching_sent(parsed, before, text, image_id)
 
     async def upload(
         self,

@@ -75,6 +75,23 @@ pip install "git+https://github.com/nechel12/aiosellers.git"
 
 Добавьте `@<тег-или-коммит>` к адресу, чтобы зафиксировать версию с GitHub.
 
+### Нативная TLS-библиотека
+
+TLS-обёртка использует нативную библиотеку для конкретной ОС и архитектуры.
+Для контролируемого или автономного развёртывания заранее возьмите бинарный
+файл из официального релиза обёртки, независимо сверив контрольную сумму с
+доверенным источником релиза. До запуска клиента задайте:
+
+```bash
+export TLS_LIBRARY_PATH="/absolute/path/to/verified/native-library"
+export AIOSELLERS_TLS_SHA256="<доверенный SHA-256 (64 шестнадцатеричных символа)>"
+```
+
+Замените оба заполнителя реальными значениями. При заданной контрольной сумме
+локальный файл проверяется перед загрузкой. Без обязательной проверки
+сохраняется прежнее поведение обёртки, включая возможную загрузку нативного
+файла. Не позволяйте недоверенным пользователям задавать эти параметры.
+
 ## Документация
 
 - [Обзор API](docs/API.md) — публичные точки входа и модули.
@@ -105,10 +122,10 @@ export GGSEL_SELLER_ID="123456"
 задайте `AIOSELLERS_MEDIA_ROOTS`:
 
 ```bash
-# List of allowed directories separated by os.pathsep.
+# Разрешённые каталоги, разделённые os.pathsep.
 export AIOSELLERS_MEDIA_ROOTS="/srv/app/media"
-# An empty value disables local file access.
-export AIOSELLERS_MEDIA_ROOTS=""
+# Альтернатива предыдущей настройке: отключить локальные пути.
+# export AIOSELLERS_MEDIA_ROOTS=""
 ```
 
 Если переменная не задана, доступны все пути, которые процесс может читать.
@@ -118,6 +135,8 @@ export AIOSELLERS_MEDIA_ROOTS=""
 Все адаптеры принимают необязательный URL прокси:
 
 ```python
+from aiosellers import FunPay, FunPayClientConfig, GGsel, GGselClientConfig, Playerok, PlayerokClientConfig
+
 FunPay(FunPayClientConfig(golden_key="...", proxy="http://user:pass@proxy:8080"))
 Playerok(PlayerokClientConfig(access_token="...", proxy="http://proxy:8080"))
 GGsel(GGselClientConfig(api_key="...", seller_id=123456, proxy="http://proxy:8080"))
@@ -293,9 +312,26 @@ asyncio.run(main())
 и `ggsel:{seller_id}:listener`. Некорректный снимок состояния игнорируется с
 предупреждением. Ошибка записи не останавливает опрос.
 
+Для каждого аккаунта площадки допускается только один активный слушатель,
+владеющий его контрольными точками, независимо от количества процессов,
+клиентов и хабов. Одновременная работа с одним аккаунтом и одним ключом
+состояния не поддерживается. Контрольная точка не подтверждает транзакционно
+внешние действия обработчиков; доставка ровно один раз не гарантируется
+даже без буферизации.
+
 ## Примеры
 
 Запускаемые примеры лежат в [`examples/`](examples/).
+
+Для запуска нужны реальные учётные данные и подключение к площадкам.
+По умолчанию примеры намеренно не изменяют аккаунт: примеры транзакций и сделок
+не отменяют операции и не меняют статус сделки. Боты и пример отзывов
+печатают предполагаемые ответы; флаг `--send-replies` отправляет реальные
+сообщения или ответы на отзывы. Для продакшена нужна идемпотентность на
+уровне приложения. Пример backtest только печатает историю, полученную через
+API, и не является автономным симулятором. Метод `backtest_messages()`
+вызывает зарегистрированные обработчики, которые могут выполнить реальные
+изменения.
 
 | Скрипт | Что делает |
 |:-------|:-----------|
@@ -303,17 +339,17 @@ asyncio.run(main())
 | [`playerok_chats.py`](examples/playerok_chats.py) | Непрочитанные чаты и последние сообщения |
 | [`playerok_deals.py`](examples/playerok_deals.py) | Оплаченные и отправленные сделки |
 | [`playerok_market.py`](examples/playerok_market.py) | Поиск товаров и средняя цена |
-| [`playerok_bot.py`](examples/playerok_bot.py) | Команды и события сделок |
+| [`playerok_bot.py`](examples/playerok_bot.py) | Команды и события сделок; ответы по флагу |
 | [`transactions.py`](examples/transactions.py) | Ожидающие транзакции и карты |
 | [`funpay_account.py`](examples/funpay_account.py) | Профиль, баланс, транзакции |
 | [`funpay_orders.py`](examples/funpay_orders.py) | Продажи и карточка заказа |
 | [`funpay_chats.py`](examples/funpay_chats.py) | Чаты и история сообщений |
 | [`funpay_lots.py`](examples/funpay_lots.py) | Лоты продавца |
-| [`funpay_bot.py`](examples/funpay_bot.py) | Новый заказ и ответ в чате |
-| [`funpay_reviews.py`](examples/funpay_reviews.py) | Ответ на новый отзыв |
-| [`funpay_backtest.py`](examples/funpay_backtest.py) | Воспроизведение сохранённой истории чата |
+| [`funpay_bot.py`](examples/funpay_bot.py) | Оплаченные продажи и события чата; ответы по флагу |
+| [`funpay_reviews.py`](examples/funpay_reviews.py) | Новые отзывы; ответы по флагу |
+| [`funpay_backtest.py`](examples/funpay_backtest.py) | Печать истории чата через API |
 | [`ggsel_account.py`](examples/ggsel_account.py) | Баланс и чеки |
-| [`ggsel_bot.py`](examples/ggsel_bot.py) | Ответы в чатах и новые продажи |
+| [`ggsel_bot.py`](examples/ggsel_bot.py) | События чатов и новые продажи; ответы по флагу |
 
 ```bash
 uv run python examples/playerok_account.py
@@ -393,10 +429,10 @@ ID чатов, а для FunPay — ещё и превью сообщений.
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy aiosellers
+uv run mypy aiosellers examples
 uv run pytest -q --cov=aiosellers --cov-fail-under=65
 
-uv run python examples/funpay_account.py
+# Локальная сборка без обращения к площадкам.
 uv build
 ```
 

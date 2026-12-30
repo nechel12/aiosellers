@@ -54,11 +54,22 @@ The library has no server component and no telemetry. Clients use credentials
 in memory and send them to their configured endpoints. Treat custom `base_url`,
 `ws_url`, and proxy settings as trusted configuration, not as user input.
 Use a secret manager or environment variables, and redact logs and tracebacks:
-errors may include excerpts of platform responses.
+errors may include excerpts of platform responses. For controlled deployments,
+provision the official native TLS binary for the target OS/architecture, verify
+its SHA-256 against a trusted out-of-band release source, and set
+`TLS_LIBRARY_PATH` and `AIOSELLERS_TLS_SHA256` before starting clients. These
+are trusted process settings; lock down the binary and parent directories
+against writes by untrusted users. Digest verification is optional; without it,
+the historical native wrapper downloader may be used. Do not fetch a digest
+from the same untrusted source as a binary and treat that as verification.
 
 A configured `StateStore` may persist chat and message IDs, order statuses,
 cursors, and, for FunPay, chat message previews. Restrict access to the SQLite
-database, its sidecar files, and backups.
+database, its sidecar files, and backups. Use a single active listener owner
+per platform account; checkpoint storage does not provide a distributed lock
+or a transactional acknowledgement of external actions. Make handlers
+idempotent and do not replay arbitrary production handlers against live
+platforms as a dry-run.
 
 Local upload paths are unrestricted unless `AIOSELLERS_MEDIA_ROOTS` is set.
 Limit it to trusted directories, or use an empty value to disable local paths.

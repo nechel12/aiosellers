@@ -28,11 +28,12 @@ class ReviewAPI:
     ) -> builtins.list[Review]:
         result: builtins.list[Review] = []
         current_page = max(1, page)
+        batch_size = min(50, max(1, limit))
         while len(result) < limit:
             response = await self._client._require_raw().reviews.reviews(
                 review_type=review_type,
                 page=current_page,
-                count=min(50, limit - len(result)),
+                count=batch_size,
                 product_id=product_id,
             )
             if not response.reviews:

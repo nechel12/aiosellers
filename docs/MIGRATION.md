@@ -20,6 +20,18 @@ The import package is always:
 import aiosellers
 ```
 
+## Updating from 0.5.0 (next release)
+
+- Example bots and review handlers now log by default; `--send-replies`
+  explicitly enables real chat/review writes. Deal and transaction examples
+  no longer change status or cancel operations.
+- Keep a single active listener per platform account. If moving the listener
+  between workers, stop the old owner before starting the new one. Checkpoints
+  remain best effort rather than exactly-once acknowledgements.
+- Provision the native TLS binary and set `TLS_LIBRARY_PATH` plus the trusted
+  `AIOSELLERS_TLS_SHA256` digest when strict pre-load verification is required
+  (see the README).
+
 ## Updating to 0.5.0
 
 - For a single-session worker, opt into `hub.stream(error_policy="raise")`

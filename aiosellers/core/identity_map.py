@@ -45,6 +45,10 @@ class IdentityMap(Generic[K, V]):
             return value
         return self.set(key, factory())
 
+    def discard(self, key: K) -> None:
+        """Invalidate a cache entry after an authoritative removal."""
+        self._items.pop(key, None)
+
     def clear(self) -> None:
         self._items.clear()
 

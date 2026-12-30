@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from ...core.exceptions import ConfigurationError
@@ -10,12 +10,12 @@ from .constants import DEFAULT_USER_AGENT
 
 @dataclass
 class FunPayConfig:
-    golden_key: str
+    golden_key: str = field(repr=False)
     user_agent: str
     request_timeout: float
     base_url: str
     locale: Literal["ru", "en", "uk"] | None
-    proxy: str | None
+    proxy: str | None = field(repr=False)
     session_refresh_seconds: float
     max_concurrent_requests: int = 4
     bot_mark: bool = True

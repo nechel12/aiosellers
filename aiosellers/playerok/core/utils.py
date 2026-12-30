@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from ...core.media_policy import open_media
+from ...core.tls_integrity import validate_tls_library
 from .exceptions import GraphQLError, PersistedQueryExpired, Unauthorized
 from .types import ImageInput
 
@@ -111,6 +112,7 @@ def _image_response_header(response: Any, name: str) -> Any:
 
 
 async def _download_remote_image(url: str, proxy: str | None = None) -> tuple[BytesIO, bool]:
+    validate_tls_library()
     from tls_requests import AsyncClient
 
     current_url = await _validate_remote_image_url(url)

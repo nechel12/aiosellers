@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from bs4 import BeautifulSoup
 
 from ..core.constants import BOT_MARK, OLD_BOT_MARK
@@ -28,6 +30,28 @@ def _status(classes: list[str], text: str = "") -> OrderStatuses:
         or ("частков" in lowered and "поверн" in lowered)
     ):
         return OrderStatuses.PARTIALLY_REFUNDED
+    if lowered:
+        statuses = {
+            "paid": OrderStatuses.PAID,
+            "оплачен": OrderStatuses.PAID,
+            "оплачено": OrderStatuses.PAID,
+            "сплачено": OrderStatuses.PAID,
+            "closed": OrderStatuses.CLOSED,
+            "закрыт": OrderStatuses.CLOSED,
+            "закрыто": OrderStatuses.CLOSED,
+            "закрито": OrderStatuses.CLOSED,
+            "refunded": OrderStatuses.REFUNDED,
+            "возврат": OrderStatuses.REFUNDED,
+            "возвращено": OrderStatuses.REFUNDED,
+            "повернено": OrderStatuses.REFUNDED,
+            "unpaid": OrderStatuses.UNPAID,
+            "не оплачен": OrderStatuses.UNPAID,
+            "не оплачено": OrderStatuses.UNPAID,
+            "не сплачено": OrderStatuses.UNPAID,
+        }
+        if lowered not in statuses:
+            raise RequestFailedError(f"Unknown order status: {text}")
+        return statuses[lowered]
     if "warning" in classes:
         return OrderStatuses.REFUNDED
     if "info" in classes:
@@ -54,6 +78,8 @@ def parse_order_list(html: str, *, side: OrderSide) -> tuple[str | None, list[Or
     for row in rows:
         order_node = row.select_one("div.tc-order")
         order_id = (order_node.get_text(strip=True) if order_node is not None else "").lstrip("#")
+        if not re.fullmatch(r"[A-Z0-9]{8}", order_id):
+            raise RequestFailedError("Unexpected or missing order ID in orders page", body=html)
         desc_node = row.select_one("div.order-desc div")
         price_node = row.select_one("div.tc-price")
         price, currency = parse_price(price_node.get_text(" ", strip=True) if price_node else "")
@@ -88,7 +114,9 @@ def _map_status(status: str) -> OrderStatuses:
         return OrderStatuses.REFUNDED
     if "partial" in lowered:
         return OrderStatuses.PARTIALLY_REFUNDED
-    return OrderStatuses.UNPAID
+    if lowered == "unpaid":
+        return OrderStatuses.UNPAID
+    raise RequestFailedError(f"Unknown order API status: {status}")
 
 
 def _marked(text: str | None) -> bool:

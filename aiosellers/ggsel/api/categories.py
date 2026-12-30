@@ -23,11 +23,11 @@ class CategoryAPI:
         result: builtins.list[Category] = []
         seen: set[int] = set()
         current_page = max(1, page)
+        batch_size = min(100, max(1, limit))
         while len(result) < limit:
-            want = min(100, limit - len(result))
             response = await self._client._require_raw().categories.categories(
                 page=current_page,
-                count=want,
+                count=batch_size,
                 category_id=category_id,
             )
             if not response.category:
