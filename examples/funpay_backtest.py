@@ -1,4 +1,6 @@
-"""Replay saved FunPay chat history through the same handlers. Sends nothing.
+"""Read existing FunPay chat history from the API and print events only.
+
+Requires credentials and network access. No registered bot handlers are run.
 
 uv run python examples/funpay_backtest.py
 """
@@ -8,22 +10,14 @@ import asyncio
 from aiosellers.funpay import FunPay
 from aiosellers.funpay.events import NewMessageEvent, NewReviewEvent
 
-client = FunPay()
-
-
-@client.on_message()
-async def message(event: NewMessageEvent) -> None:
-    print("message", event.chat.name, event.message.id, event.message.text)
-
-
-@client.on_new_review()
-async def review(event: NewReviewEvent) -> None:
-    print("review", event.order_id, event.message.text)
-
 
 async def main() -> None:
-    # await client.backtest_messages(chat_id=123456, limit=20)
-    await client.backtest_messages(limit=20)
+    async with FunPay() as client:
+        async for event in client.replay_messages(limit=20):
+            if isinstance(event, NewMessageEvent):
+                print("message", event.chat.name, event.message.id, event.message.text)
+            elif isinstance(event, NewReviewEvent):
+                print("review", event.order_id, event.message.text)
 
 
 if __name__ == "__main__":

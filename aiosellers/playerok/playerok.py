@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, TypeVar, cast, overload
 
 from .api import AccountAPI, ChatAPI, DealAPI, GameAPI, ItemAPI, TransactionAPI
 from .client_config import PlayerokClientConfig
@@ -16,7 +17,20 @@ from .entities.deal import Deal
 from .entities.game import Game
 from .entities.item import Item, MyItem
 from .entities.user import User
-from .events import PlayerokEvent
+from .events import (
+    DealConfirmedAutomaticallyEvent,
+    DealConfirmedEvent,
+    DealHasProblemEvent,
+    DealProblemResolvedEvent,
+    DealRolledBackEvent,
+    DealStatusChangedEvent,
+    ItemPaidEvent,
+    ItemSentEvent,
+    NewDealEvent,
+    NewMessageEvent,
+    NewReviewEvent,
+    PlayerokEvent,
+)
 from .listener import EventListener
 from .raw import RawAPI
 from .schemas import EventTypes
@@ -27,6 +41,10 @@ logger = logging.getLogger("aiosellers.playerok")
 Handler = Callable[[PlayerokEvent], Awaitable[None]]
 Predicate = Callable[[PlayerokEvent], bool]
 TextFilter = str | Callable[[str | None], bool]
+E = TypeVar("E", bound=PlayerokEvent)
+TypedHandler = Callable[[E], Awaitable[None]]
+TypedPredicate = Callable[[E], bool]
+TypedDecorator = Callable[[TypedHandler[E]], TypedHandler[E]]
 
 
 @dataclass(slots=True)
@@ -73,6 +91,7 @@ class Playerok:
         self._polling_task: asyncio.Task | None = None
         self._listener: EventListener | None = None
         self._lifecycle_lock = asyncio.Lock()
+        self._closing = False
 
         if self._use_identity_map:
             limit = config.identity_map_limit
@@ -146,23 +165,28 @@ class Playerok:
     async def close(self) -> None:
         """Close the client and stop an active listener."""
         async with self._lifecycle_lock:
-            listener, self._listener = self._listener, None
-            if listener is not None:
-                await listener.aclose()
-            if self._transport is None:
-                return
+            self._closing = True
+            try:
+                listener = self._listener
+                if listener is not None:
+                    await listener.aclose()
+                if self._transport is None:
+                    return
 
-            await self._transport.close()
-            self._transport = None
-            self._raw = None
-            self._me_id = None
+                await self._transport.close()
+                self._transport = None
+                self._raw = None
+                self._me_id = None
 
-            if self._use_identity_map:
-                self._identity_maps.users.clear()
-                self._identity_maps.chats.clear()
-                self._identity_maps.deals.clear()
-                self._identity_maps.games.clear()
-                self._identity_maps.items.clear()
+                if self._use_identity_map:
+                    self._identity_maps.users.clear()
+                    self._identity_maps.chats.clear()
+                    self._identity_maps.deals.clear()
+                    self._identity_maps.games.clear()
+                    self._identity_maps.items.clear()
+            finally:
+                self._listener = None
+                self._closing = False
 
     async def download(
         self,
@@ -175,15 +199,31 @@ class Playerok:
             raise RuntimeError("Client is not started. Call start() or start_polling() first.")
         return await self._transport.download(url, max_bytes=max_bytes, timeout=timeout)
 
-    def listen(self, *, messages: bool = True, reviews: bool = True, **listener_options: Any):
-        """Low-level event stream. The client must already be started."""
-        if self._transport is None:
+    def listen(
+        self, *, messages: bool = True, reviews: bool = True, **listener_options: Any
+    ) -> AsyncGenerator[PlayerokEvent, None]:
+        """Low-level event stream; one active consumer per started client."""
+        if self._transport is None or self._closing:
             raise RuntimeError("Client is not started. Call start() or start_polling() first.")
         listener_options.setdefault("state", self._config.state)
         listener_options.setdefault("include_own", self._config.include_own)
-        listener = EventListener(self, **listener_options)
-        self._listener = listener
-        return listener.listen(messages=messages, reviews=reviews)
+
+        async def stream() -> AsyncGenerator[PlayerokEvent, None]:
+            if self._transport is None or self._closing:
+                raise RuntimeError("Client is not started. Call start() or start_polling() first.")
+            if self._listener is not None:
+                raise RuntimeError("PlayerOK client already has an active event listener")
+            listener = EventListener(self, **listener_options)
+            self._listener = listener
+            try:
+                async with aclosing(listener.listen(messages=messages, reviews=reviews)) as events:
+                    async for event in events:
+                        yield event
+            finally:
+                if self._listener is listener:
+                    self._listener = None
+
+        return stream()
 
     async def start_polling(
         self,
@@ -200,10 +240,15 @@ class Playerok:
         ``Client is not started`` on every following API call.
         """
         await self.start()
+        if self._polling_task is not None or self._listener is not None:
+            raise RuntimeError("PlayerOK client already has an active event listener")
         self._polling_task = asyncio.current_task()
         try:
-            async for event in self.listen(messages=messages, reviews=reviews, **listener_options):
-                await self._dispatch(event)
+            async with aclosing(
+                self.listen(messages=messages, reviews=reviews, **listener_options)
+            ) as events:
+                async for event in events:
+                    await self._dispatch(event)
         except asyncio.CancelledError:
             await self.close()
             raise
@@ -230,56 +275,252 @@ class Playerok:
     ):
         return self._on(event_type, fn, text=text)
 
-    def on_message(self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None):
-        return self._on(EventTypes.NEW_MESSAGE, fn, text=text)
+    @overload
+    def on_message(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewMessageEvent]: ...
+    @overload
+    def on_message(
+        self, fn: TypedHandler[NewMessageEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[NewMessageEvent]: ...
+    @overload
+    def on_message(
+        self, fn: TypedPredicate[NewMessageEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewMessageEvent]: ...
 
-    def on_new_deal(self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None):
-        return self._on(EventTypes.NEW_DEAL, fn, text=text)
+    def on_message(
+        self,
+        fn: TypedHandler[NewMessageEvent] | TypedPredicate[NewMessageEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
+    ):
+        return self._on(EventTypes.NEW_MESSAGE, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_new_deal(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewDealEvent]: ...
+    @overload
+    def on_new_deal(
+        self, fn: TypedHandler[NewDealEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[NewDealEvent]: ...
+    @overload
+    def on_new_deal(
+        self, fn: TypedPredicate[NewDealEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewDealEvent]: ...
+
+    def on_new_deal(
+        self,
+        fn: TypedHandler[NewDealEvent] | TypedPredicate[NewDealEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
+    ):
+        return self._on(EventTypes.NEW_DEAL, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_new_review(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewReviewEvent]: ...
+    @overload
+    def on_new_review(
+        self, fn: TypedHandler[NewReviewEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[NewReviewEvent]: ...
+    @overload
+    def on_new_review(
+        self, fn: TypedPredicate[NewReviewEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[NewReviewEvent]: ...
 
     def on_new_review(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[NewReviewEvent] | TypedPredicate[NewReviewEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.NEW_REVIEW, fn, text=text)
+        return self._on(EventTypes.NEW_REVIEW, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_item_paid(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[ItemPaidEvent]: ...
+    @overload
+    def on_item_paid(
+        self, fn: TypedHandler[ItemPaidEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[ItemPaidEvent]: ...
+    @overload
+    def on_item_paid(
+        self, fn: TypedPredicate[ItemPaidEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[ItemPaidEvent]: ...
 
     def on_item_paid(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[ItemPaidEvent] | TypedPredicate[ItemPaidEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.ITEM_PAID, fn, text=text)
+        return self._on(EventTypes.ITEM_PAID, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_item_sent(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[ItemSentEvent]: ...
+    @overload
+    def on_item_sent(
+        self, fn: TypedHandler[ItemSentEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[ItemSentEvent]: ...
+    @overload
+    def on_item_sent(
+        self, fn: TypedPredicate[ItemSentEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[ItemSentEvent]: ...
 
     def on_item_sent(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[ItemSentEvent] | TypedPredicate[ItemSentEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.ITEM_SENT, fn, text=text)
+        return self._on(EventTypes.ITEM_SENT, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_deal_confirmed(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealConfirmedEvent]: ...
+    @overload
+    def on_deal_confirmed(
+        self, fn: TypedHandler[DealConfirmedEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealConfirmedEvent]: ...
+    @overload
+    def on_deal_confirmed(
+        self, fn: TypedPredicate[DealConfirmedEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealConfirmedEvent]: ...
 
     def on_deal_confirmed(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealConfirmedEvent] | TypedPredicate[DealConfirmedEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_CONFIRMED, fn, text=text)
+        return self._on(EventTypes.DEAL_CONFIRMED, cast(Handler | Predicate | None, fn), text=text)
+
+    @overload
+    def on_deal_confirmed_automatically(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealConfirmedAutomaticallyEvent]: ...
+    @overload
+    def on_deal_confirmed_automatically(
+        self, fn: TypedHandler[DealConfirmedAutomaticallyEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealConfirmedAutomaticallyEvent]: ...
+    @overload
+    def on_deal_confirmed_automatically(
+        self, fn: TypedPredicate[DealConfirmedAutomaticallyEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealConfirmedAutomaticallyEvent]: ...
 
     def on_deal_confirmed_automatically(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealConfirmedAutomaticallyEvent]
+        | TypedPredicate[DealConfirmedAutomaticallyEvent]
+        | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_CONFIRMED_AUTOMATICALLY, fn, text=text)
+        return self._on(
+            EventTypes.DEAL_CONFIRMED_AUTOMATICALLY, cast(Handler | Predicate | None, fn), text=text
+        )
+
+    @overload
+    def on_deal_rolled_back(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealRolledBackEvent]: ...
+    @overload
+    def on_deal_rolled_back(
+        self, fn: TypedHandler[DealRolledBackEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealRolledBackEvent]: ...
+    @overload
+    def on_deal_rolled_back(
+        self, fn: TypedPredicate[DealRolledBackEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealRolledBackEvent]: ...
 
     def on_deal_rolled_back(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealRolledBackEvent] | TypedPredicate[DealRolledBackEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_ROLLED_BACK, fn, text=text)
+        return self._on(
+            EventTypes.DEAL_ROLLED_BACK, cast(Handler | Predicate | None, fn), text=text
+        )
+
+    @overload
+    def on_deal_has_problem(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealHasProblemEvent]: ...
+    @overload
+    def on_deal_has_problem(
+        self, fn: TypedHandler[DealHasProblemEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealHasProblemEvent]: ...
+    @overload
+    def on_deal_has_problem(
+        self, fn: TypedPredicate[DealHasProblemEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealHasProblemEvent]: ...
 
     def on_deal_has_problem(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealHasProblemEvent] | TypedPredicate[DealHasProblemEvent] | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_HAS_PROBLEM, fn, text=text)
+        return self._on(
+            EventTypes.DEAL_HAS_PROBLEM, cast(Handler | Predicate | None, fn), text=text
+        )
+
+    @overload
+    def on_deal_problem_resolved(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealProblemResolvedEvent]: ...
+    @overload
+    def on_deal_problem_resolved(
+        self, fn: TypedHandler[DealProblemResolvedEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealProblemResolvedEvent]: ...
+    @overload
+    def on_deal_problem_resolved(
+        self, fn: TypedPredicate[DealProblemResolvedEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealProblemResolvedEvent]: ...
 
     def on_deal_problem_resolved(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealProblemResolvedEvent]
+        | TypedPredicate[DealProblemResolvedEvent]
+        | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_PROBLEM_RESOLVED, fn, text=text)
+        return self._on(
+            EventTypes.DEAL_PROBLEM_RESOLVED, cast(Handler | Predicate | None, fn), text=text
+        )
+
+    @overload
+    def on_deal_status_changed(
+        self, fn: None = None, *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealStatusChangedEvent]: ...
+    @overload
+    def on_deal_status_changed(
+        self, fn: TypedHandler[DealStatusChangedEvent], *, text: TextFilter | None = None
+    ) -> TypedHandler[DealStatusChangedEvent]: ...
+    @overload
+    def on_deal_status_changed(
+        self, fn: TypedPredicate[DealStatusChangedEvent], *, text: TextFilter | None = None
+    ) -> TypedDecorator[DealStatusChangedEvent]: ...
 
     def on_deal_status_changed(
-        self, fn: Handler | Predicate | None = None, *, text: TextFilter | None = None
+        self,
+        fn: TypedHandler[DealStatusChangedEvent]
+        | TypedPredicate[DealStatusChangedEvent]
+        | None = None,
+        *,
+        text: TextFilter | None = None,
     ):
-        return self._on(EventTypes.DEAL_STATUS_CHANGED, fn, text=text)
+        return self._on(
+            EventTypes.DEAL_STATUS_CHANGED, cast(Handler | Predicate | None, fn), text=text
+        )
 
     def _on(
         self,

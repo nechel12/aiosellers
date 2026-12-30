@@ -3,6 +3,8 @@ from __future__ import annotations
 import builtins
 from typing import TYPE_CHECKING, AsyncIterator
 
+from ..core.exceptions import DealStatusNotConfirmedError
+from ..core.pagination import next_cursor
 from ..entities.deal import Deal
 from ..schemas.enums import ItemDealDirections, ItemDealStatuses
 
@@ -72,6 +74,7 @@ class DealAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().deals.get_deals(
@@ -83,6 +86,7 @@ class DealAPI:
             )
             if response is None or not response.deals:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             added = 0
             for schema in response.deals:
@@ -107,9 +111,9 @@ class DealAPI:
 
             remain -= added
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
@@ -123,6 +127,7 @@ class DealAPI:
         item_id: str | None = None,
     ) -> AsyncIterator[Deal]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().deals.get_deals(
@@ -133,6 +138,7 @@ class DealAPI:
             )
             if response is None or not response.deals:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.deals:
                 deal_user_id = schema.user.id if schema.user else None
@@ -148,33 +154,32 @@ class DealAPI:
 
                 yield self._create_deal(schema)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
-    async def _get_required(self, deal_id: str) -> Deal:
-        deal = await self.get(deal_id, force_refresh=True)
-        if deal is None:
-            raise RuntimeError(f"Deal {deal_id} was not found")
+    async def _change_status(self, deal_id: str, target: ItemDealStatuses) -> Deal:
+        updated = await self._client._require_raw().deals.update_deal(deal_id, target)
+        deal = (
+            self._create_deal(updated)
+            if updated is not None
+            else await self.get(deal_id, force_refresh=True)
+        )
+        if deal is None or deal.id != deal_id or deal.status != target:
+            actual = deal.status if deal is not None else "missing"
+            raise DealStatusNotConfirmedError(
+                f"PlayerOK did not confirm status {target.value} for deal {deal_id}: {actual}; "
+                "reconcile the current deal before retrying"
+            )
         return deal
 
     async def confirm(self, deal_id: str) -> Deal:
-        """Confirm DONE work (for buyer)"""
-        updated = await self._client._require_raw().deals.update_deal(
-            deal_id, ItemDealStatuses.CONFIRMED
-        )
-        if updated is None:
-            return await self._get_required(deal_id)
-        return self._create_deal(updated)
+        """Confirm DONE work (for buyer)."""
+        return await self._change_status(deal_id, ItemDealStatuses.CONFIRMED)
 
     async def complete(self, deal_id: str) -> Deal:
-        """Mark PAID work as COMPLETED (sent), ask for confirmation (for seller)"""
-        updated = await self._client._require_raw().deals.update_deal(
-            deal_id, ItemDealStatuses.SENT
-        )
-        if updated is None:
-            return await self._get_required(deal_id)
-        return self._create_deal(updated)
+        """Mark PAID work as COMPLETED (sent), ask for confirmation (for seller)."""
+        return await self._change_status(deal_id, ItemDealStatuses.SENT)
 
     async def report_problem(self, deal_id: str, description: str, problem_type_id: str) -> Deal:
         updated = await self._client._require_raw().deals.report_problem(
@@ -189,12 +194,7 @@ class DealAPI:
 
     async def cancel(self, deal_id: str) -> Deal:
         """Reject PAID work and refund money (for seller)"""
-        updated = await self._client._require_raw().deals.update_deal(
-            deal_id, ItemDealStatuses.ROLLED_BACK
-        )
-        if updated is None:
-            return await self._get_required(deal_id)
-        return self._create_deal(updated)
+        return await self._change_status(deal_id, ItemDealStatuses.ROLLED_BACK)
 
     def _extract_obtaining_fields(
         self, fields: dict[str, str] | builtins.list[object] | None

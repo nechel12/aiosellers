@@ -254,6 +254,8 @@ class FunPay:
         """
         if self._transport is None:
             raise RuntimeError("Client is not started. Call start() or start_polling() first.")
+        if limit is not None and limit <= 0:
+            return
         if chat_id is None:
             chats = await self.chats.list()
         else:
@@ -430,6 +432,8 @@ class FunPay:
                 stars = order.review.stars if order.review is not None else None
             except Exception:
                 logger.exception("Review star lookup failed")
+                if self._config.raise_handler_errors:
+                    raise
                 star_failed = True
         handlers: list[_Handler] = []
         for handler in list(self._handlers):
@@ -443,6 +447,8 @@ class FunPay:
                     matched = handler.text(text) if callable(handler.text) else text == handler.text
                 except Exception:
                     logger.exception("Event text filter failed")
+                    if self._config.raise_handler_errors:
+                        raise
                     continue
                 if not matched:
                     continue
@@ -452,6 +458,8 @@ class FunPay:
                         continue
                 except Exception:
                     logger.exception("Event filter failed")
+                    if self._config.raise_handler_errors:
+                        raise
                     continue
             handlers.append(handler)
         if not handlers:
@@ -460,7 +468,7 @@ class FunPay:
         timeout = self._config.handler_timeout
         limit = asyncio.Semaphore(max(1, self._config.max_concurrent_handlers))
 
-        async def run(handler: _Handler) -> None:
+        async def run(handler: _Handler) -> Exception | None:
             async with limit:
                 try:
                     coro = handler.fn(event)
@@ -468,12 +476,19 @@ class FunPay:
                         await asyncio.wait_for(coro, timeout)
                     else:
                         await coro
-                except TimeoutError:
+                except TimeoutError as exc:
                     logger.warning("Event handler timed out after %s seconds", timeout)
-                except Exception:
+                    return exc
+                except Exception as exc:
                     logger.exception("Event handler failed")
+                    return exc
+                return None
 
-        await asyncio.gather(*(run(handler) for handler in handlers))
+        failures = await asyncio.gather(*(run(handler) for handler in handlers))
+        if self._config.raise_handler_errors:
+            errors = [exc for exc in failures if exc is not None]
+            if errors:
+                raise ExceptionGroup("FunPay event handlers failed", errors)
 
 
 def _event_text(event: Any) -> str | None:

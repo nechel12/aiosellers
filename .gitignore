@@ -27,6 +27,8 @@ dist/
 .coverage.*
 htmlcov/
 coverage.xml
+coverage.json
+coverage-*.json
 *.cover
 *.py.cover
 

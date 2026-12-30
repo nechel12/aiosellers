@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 from typing import TYPE_CHECKING, AsyncIterator
 
+from ..core.pagination import next_cursor
 from ..entities.game import (
     Game,
     GameCategory,
@@ -134,6 +135,7 @@ class GameAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().games.get_games(
@@ -144,15 +146,16 @@ class GameAPI:
             )
             if response is None or not response.games:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.games:
                 result.append(self._create_game(schema))
 
             remain -= len(response.games)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
@@ -164,6 +167,7 @@ class GameAPI:
         search: str | None = None,
     ) -> AsyncIterator[Game]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().games.get_games(
@@ -173,13 +177,14 @@ class GameAPI:
             )
             if response is None or not response.games:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.games:
                 yield self._create_game(schema)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
     # --- Sub-entity methods ---
 
@@ -232,6 +237,7 @@ class GameAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().games.get_game_category_obtaining_types(
@@ -240,6 +246,7 @@ class GameAPI:
             )
             if response is None or not response.obtaining_types:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.obtaining_types:
                 obj = GameCategoryObtainingType(
@@ -253,13 +260,11 @@ class GameAPI:
                 if len(result) >= limit:
                     break
 
-            if (
-                len(result) >= limit
-                or not response.page_info.has_next_page
-                or not response.page_info.end_cursor
-            ):
+            if len(result) >= limit:
                 break
-            current_cursor = response.page_info.end_cursor
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
+                break
             remain -= len(response.obtaining_types)
 
         return result[:limit]
@@ -275,6 +280,7 @@ class GameAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
         user_id = self._client._require_me_id()
 
         while remain > 0:
@@ -286,6 +292,7 @@ class GameAPI:
             )
             if response is None or not response.agreements:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.agreements:
                 obj = GameCategoryAgreement(
@@ -300,13 +307,11 @@ class GameAPI:
                 if len(result) >= limit:
                     break
 
-            if (
-                len(result) >= limit
-                or not response.page_info.has_next_page
-                or not response.page_info.end_cursor
-            ):
+            if len(result) >= limit:
                 break
-            current_cursor = response.page_info.end_cursor
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
+                break
             remain -= len(response.agreements)
 
         return result[:limit]
@@ -328,6 +333,7 @@ class GameAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().games.get_game_category_instructions(
@@ -337,6 +343,7 @@ class GameAPI:
             )
             if response is None or not response.instructions:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.instructions:
                 obj = GameCategoryInstruction(
@@ -350,13 +357,11 @@ class GameAPI:
                 if len(result) >= limit:
                     break
 
-            if (
-                len(result) >= limit
-                or not response.page_info.has_next_page
-                or not response.page_info.end_cursor
-            ):
+            if len(result) >= limit:
                 break
-            current_cursor = response.page_info.end_cursor
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
+                break
             remain -= len(response.instructions)
 
         return result[:limit]
@@ -375,6 +380,7 @@ class GameAPI:
 
         result = []
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().games.get_game_category_data_fields(
@@ -385,6 +391,7 @@ class GameAPI:
             )
             if response is None or not response.data_fields:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.data_fields:
                 obj = GameCategoryDataField(
@@ -396,8 +403,8 @@ class GameAPI:
                 )
                 result.append(obj)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result

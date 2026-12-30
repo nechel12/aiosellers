@@ -55,6 +55,7 @@ class Product:
     category_id: int | None = None
 
     _client: GGsel | None = field(default=None, repr=False, init=False, compare=False)
+    _price_refresh_required: bool = field(default=False, repr=False, init=False, compare=False)
 
     @classmethod
     def from_row(cls, row: ProductRow) -> Product:
@@ -125,5 +126,5 @@ class Product:
         task_id = await self._require_client().products.update_price(
             self.id, price, variants=variants
         )
-        self.price = price
+        # The task may still fail; price remains the last observed value.
         return task_id

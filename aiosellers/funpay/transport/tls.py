@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlparse
 from bs4 import BeautifulSoup
 
 from ...core.retry import retry_after_seconds
+from ...core.tls_integrity import validate_tls_library
 from ..core.config import FunPayConfig
 from ..core.exceptions import TransientRequestError
 from ..exceptions import RateLimitedError, RequestFailedError, UnauthorizedError
@@ -50,6 +51,7 @@ class FunPayTransport:
     """One tls_requests session for a FunPay golden_key."""
 
     def __init__(self, config) -> None:
+        validate_tls_library()
         from tls_requests import AsyncClient  # type: ignore
 
         self._config = FunPayConfig.from_client(config)

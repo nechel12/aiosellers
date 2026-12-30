@@ -6,8 +6,34 @@ import asyncio
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeVar, runtime_checkable
+
+T = TypeVar("T")
+
+
+async def _finish_worker(func: Callable[..., T], *args: Any) -> T:
+    """Hold the caller's lock until the worker has really finished.
+
+    Cancelling to_thread's await does not cancel the underlying function.
+    Keep repeated cancellations from releasing the lock over a live worker.
+    """
+    task = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            # Retrieve any error; cancellation remains the caller-visible result.
+            task.exception()
+        raise
 
 
 @runtime_checkable
@@ -66,23 +92,23 @@ class SQLiteStateStore:
 
     async def get(self, key: str) -> Any | None:
         async with self._lock:
-            raw = await asyncio.to_thread(self._read, key)
+            raw = await _finish_worker(self._read, key)
         return None if raw is None else json.loads(raw)
 
     async def set(self, key: str, value: Any) -> None:
         payload = _encode(value)
         async with self._lock:
-            await asyncio.to_thread(self._write, key, payload)
+            await _finish_worker(self._write, key, payload)
 
     async def delete(self, key: str) -> None:
         async with self._lock:
-            await asyncio.to_thread(self._remove, key)
+            await _finish_worker(self._remove, key)
 
     async def close(self) -> None:
         async with self._lock:
             conn, self._conn = self._conn, None
             if conn is not None:
-                await asyncio.to_thread(conn.close)
+                await _finish_worker(conn.close)
 
     def _read(self, key: str) -> str | None:
         row = self._connection().execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()

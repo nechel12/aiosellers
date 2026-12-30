@@ -4,6 +4,7 @@ import builtins
 from datetime import datetime
 from typing import TYPE_CHECKING, AsyncIterator
 
+from ..core.pagination import next_cursor
 from ..entities.transaction import Transaction
 from ..schemas import (
     SBPBankMember,
@@ -54,6 +55,7 @@ class TransactionAPI:
         result: builtins.list[Transaction] = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().transactions.get_transactions(
@@ -70,6 +72,7 @@ class TransactionAPI:
             )
             if response is None or not response.transactions:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
             for schema in response.transactions:
                 result.append(self._create(schema))
                 if len(result) >= limit:
@@ -77,9 +80,9 @@ class TransactionAPI:
             if len(result) >= limit:
                 break
             remain -= len(response.transactions)
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
         return result[:limit]
 
     async def iter(
@@ -95,6 +98,7 @@ class TransactionAPI:
         to_date: datetime | None = None,
     ) -> AsyncIterator[Transaction]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
         while True:
             response = await self._client._require_raw().transactions.get_transactions(
                 user_id=self._client._require_me_id(),
@@ -109,11 +113,12 @@ class TransactionAPI:
             )
             if response is None or not response.transactions:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
             for schema in response.transactions:
                 yield self._create(schema)
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
     async def providers(
         self, direction: TransactionProviderDirections = TransactionProviderDirections.IN
@@ -133,6 +138,7 @@ class TransactionAPI:
         result: builtins.list[UserBankCard] = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
         while remain > 0:
             response = await self._client._require_raw().transactions.get_verified_cards(
                 count=min(24, remain),
@@ -141,13 +147,14 @@ class TransactionAPI:
             )
             if response is None or not response.bank_cards:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
             result.extend(response.bank_cards)
             if len(result) >= limit:
                 break
             remain -= len(response.bank_cards)
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
         return result[:limit]
 
     async def delete_card(self, card_id: str) -> bool:

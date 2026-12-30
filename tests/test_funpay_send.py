@@ -125,8 +125,8 @@ class FunPaySendTests(unittest.IsolatedAsyncioTestCase):
                 self.before.append(before)
                 return before
 
-            async def _message_after(self, chat_id, before):
-                del chat_id
+            async def _message_after(self, chat_id, before, text, image_id):
+                del chat_id, text, image_id
                 return SimpleNamespace(id=before + 1)
 
         transport = _ConcurrentTransport()

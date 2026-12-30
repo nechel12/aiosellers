@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from ...core.exceptions import ConfigurationError
 from ...core.retry import retry_after_seconds
+from ...core.tls_integrity import validate_tls_library
 from ..core.config import GGselConfig
 from ..core.exceptions import (
     ApiError,
@@ -50,6 +51,7 @@ class GGselTransport:
         seller_id: int | str | None = None,
         config: GGselConfig | None = None,
     ):
+        validate_tls_library()
         from tls_requests import AsyncClient  # type: ignore
 
         key = api_key or os.getenv("GGSEL_API_KEY")
@@ -246,7 +248,7 @@ class GGselTransport:
             if isinstance(last_error, (ConnectionError, TimeoutError))
             else RequestFailedError
         )
-        raise error(f"GGsel request failed: {path}: {last_error}") from last_error
+        raise error(f"GGsel request failed: {path} ({type(last_error).__name__})") from last_error
 
     async def _exchange(
         self,

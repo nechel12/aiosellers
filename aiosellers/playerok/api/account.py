@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..core.pagination import next_cursor
 from ..entities.user import User
 from ..schemas import Account, AccountProfile, Review, ReviewStatuses, SortDirections
 
@@ -85,6 +86,7 @@ class AccountAPI:
         result: list[Review] = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
         while remain > 0:
             response = await self._client._require_raw().account.get_reviews(
                 self._client._require_me_id(),
@@ -102,11 +104,12 @@ class AccountAPI:
             )
             if response is None or not response.reviews:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
             result.extend(response.reviews)
             if len(result) >= limit:
                 break
             remain -= len(response.reviews)
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
         return result[:limit]

@@ -63,6 +63,7 @@ class MessageSnapshot(_Frozen):
     is_arbitration: bool
     is_auto_reply: bool
     html: str
+    image_id: int | None = None
 
 
 class OrderShortcut(_Frozen):

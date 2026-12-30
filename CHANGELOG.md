@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+- FunPay no longer repeats accepted sends on verification failures, correlates
+  outgoing receipts, retries pending history independently of bookmark tags,
+  rejects invalid order/feedback responses, validates persisted count shape,
+  and provides an opt-in fail-fast handler policy.
+- GGsel fixes cursor/page geometry, retains unfinished history and sufficient
+  dedup windows, rolls back failed event collection, and validates asynchronous
+  price and message acknowledgments without optimistic price updates.
+- PlayerOK retries reconnect synchronization, validates mutation postconditions
+  and pagination progress, bounds chat subscriptions/cache entries, stops
+  duplicate active streams, closes owned files on cancellation, and types
+  specialized event decorators; reject invalid card deletion acknowledgments.
+- SQLite state operations retain exclusivity during thread cancellation.
+- CI tests branch coverage, types examples, pins Actions by commit, checks the
+  actual installed wheel and verifies signed release tags before publishing.
+- Add opt-in TLS library SHA-256 verification before transport construction.
+
+### Changed
+
+- Make transaction and deal examples read-only; chat and review bot examples
+  print by default and require explicit `--send-replies` to send real replies.
+  The FunPay sample greets paid sales only. The history replay example prints
+  events without invoking live bot handlers.
+- Document bounded recovery, single-account listener ownership, optional native
+  TLS digest verification, and the difference between replay and simulation.
+
 ## [0.5.0] - 2026-11-26
 
 ### Added

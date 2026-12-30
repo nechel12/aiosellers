@@ -107,7 +107,10 @@ class RawTransactionService:
         raw = response.json()
         _raise_on_gql_errors(raw)
 
-        return _dig(raw, ("data", "deleteCard"))
+        deleted = _dig(raw, ("data", "deleteCard"))
+        if not isinstance(deleted, bool):
+            raise RequestFailedError("Playerok returned no boolean card deletion acknowledgement")
+        return deleted
 
     async def request_withdrawal(
         self,

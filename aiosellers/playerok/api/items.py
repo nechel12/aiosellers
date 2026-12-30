@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 from typing import TYPE_CHECKING, AsyncIterator
 
+from ..core.pagination import next_cursor
 from ..core.types import ImageInput
 from ..entities.game import (
     GameCategory,
@@ -153,6 +154,8 @@ class ItemAPI:
 
         schema = await self._client._require_raw().items.get_item(id, slug)
         if schema is None:
+            if id is not None and self._client._use_identity_map:
+                self._client._identity_maps.items.discard(id)
             return None
 
         return self._create_item(schema)
@@ -177,6 +180,7 @@ class ItemAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().items.get_items(
@@ -196,15 +200,16 @@ class ItemAPI:
             )
             if response is None or not response.items:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.items:
                 result.append(self._create_item(schema))
 
             remain -= len(response.items)
 
-            if not response.page_info.has_next_page:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
@@ -225,6 +230,7 @@ class ItemAPI:
         statuses: builtins.list[str] | None = None,
     ) -> AsyncIterator[Item]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().items.get_items(
@@ -243,13 +249,14 @@ class ItemAPI:
             )
             if response is None or not response.items:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.items:
                 yield self._create_item(schema)
 
-            if not response.page_info.has_next_page:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
     async def list_self(
         self,
@@ -261,6 +268,7 @@ class ItemAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().items.get_items(
@@ -271,15 +279,16 @@ class ItemAPI:
             )
             if response is None or not response.items:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.items:
                 result.append(self._create_my_item(schema))
 
             remain -= len(response.items)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
@@ -290,6 +299,7 @@ class ItemAPI:
         statuses: builtins.list[str] | None = None,
     ) -> AsyncIterator[MyItem]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().items.get_items(
@@ -299,13 +309,14 @@ class ItemAPI:
             )
             if response is None or not response.items:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.items:
                 yield self._create_my_item(schema)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
     async def create(
         self,
@@ -372,7 +383,10 @@ class ItemAPI:
         return self._create_my_item(schema)
 
     async def remove(self, item_id: str) -> bool:
-        return await self._client._require_raw().items.remove_item(item_id)
+        removed = await self._client._require_raw().items.remove_item(item_id)
+        if removed and self._client._use_identity_map:
+            self._client._identity_maps.items.discard(item_id)
+        return removed
 
     async def publish(self, item_id: str, *, premium: bool = False) -> MyItem | None:
         item = await self.get(item_id)

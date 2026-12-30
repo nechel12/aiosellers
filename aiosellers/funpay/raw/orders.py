@@ -142,3 +142,18 @@ class RawOrders(RawBase):
                 status_code=status,
                 body=response_text(response),
             )
+        # Success HTTP status does not guarantee application-level success.
+        try:
+            body = response_json(response)
+        except (ValueError, TypeError) as exc:
+            raise FeedbackEditingError(
+                "Invalid feedback response", order_id, status_code=status
+            ) from exc
+        if not isinstance(body, dict) or body.get("error"):
+            message = (body.get("msg") or body.get("error")) if isinstance(body, dict) else None
+            raise FeedbackEditingError(
+                str(message) if message else "Invalid feedback response",
+                order_id,
+                status_code=status,
+                body=response_text(response),
+            )

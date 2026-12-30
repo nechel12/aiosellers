@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 
+from ..core.exceptions import MessageNotDeliveredError, PartialMessageDeliveryError
 from ..core.types import ImageInput
 from ..core.utils import _dig, _raise_on_gql_errors, prepare_image_file
 from ..graphql import GraphQLQuery as GQL
@@ -99,8 +100,18 @@ class RawChatService:
         if mark_as_read:
             await self.mark_chat_as_read(chat_id=chat_id)
         if text and photo:
-            await self.send_message(chat_id=chat_id, photo=photo)
-            return await self.send_message(chat_id=chat_id, text=text)  # can't send both at once
+            sent_photo = await self.send_message(chat_id=chat_id, photo=photo)
+            if sent_photo is None:
+                raise MessageNotDeliveredError(
+                    f"PlayerOK did not confirm photo delivery for chat {chat_id}; text not sent"
+                )
+            try:
+                sent_text = await self.send_message(chat_id=chat_id, text=text)
+            except Exception as exc:
+                raise PartialMessageDeliveryError(sent_photo.id) from exc
+            if sent_text is None:
+                raise PartialMessageDeliveryError(sent_photo.id)
+            return sent_text  # can't send both at once; text is the legacy return value
 
         if photo:
             payload = GQL.create_chat_message_with_photo(chat_id=chat_id, text=text)

@@ -37,6 +37,7 @@ class _ChatState:
     last_id: int = 0
     last_at: str | None = None
     count: int | None = None
+    pending: bool = False  # bounded history scan must resume even if metadata is unchanged
 
 
 class EventListener:
@@ -74,6 +75,8 @@ class EventListener:
         self.reviews_page_size = max(1, min(100, reviews_page_size))
         self.review_page_limit = max(1, review_page_limit)
         self.state_limit = max(1, state_limit)
+        self._sales_limit = max(self.state_limit, self.sales_top)
+        self._reviews_limit = max(self.state_limit, self.reviews_page_size * self.review_page_limit)
         self.include_own = include_own
         self.control = PollControl()
 
@@ -89,6 +92,7 @@ class EventListener:
         self._state_dirty = False
         self._state_version = 0
         self._state_lock = asyncio.Lock()
+        self._tick_lock = asyncio.Lock()
 
     async def listen(
         self,
@@ -123,11 +127,21 @@ class EventListener:
         reviews: bool = True,
         persist: bool = True,
     ) -> list[Any]:
+        async with self._tick_lock:
+            return await self._tick(
+                messages=messages, sales=sales, reviews=reviews, persist=persist
+            )
+
+    async def _tick(
+        self, *, messages: bool, sales: bool, reviews: bool, persist: bool
+    ) -> list[Any]:
         if self.client._transport is None:
             raise RuntimeError("Client is not started. Call start() or start_polling() first.")
         if not await self._ensure_state_loaded():
             return []
 
+        # Roll back checkpoint changes for events that cannot be returned.
+        before_tick = self._checkpoint()
         events: list[Any] = []
         try:
             for enabled, collect in (
@@ -137,21 +151,34 @@ class EventListener:
             ):
                 if not enabled:
                     continue
+                before_collector = self._checkpoint()
                 try:
                     events.extend(await collect())
                 except UnauthorizedError:
                     raise
                 except RateLimitedError:
+                    self._rollback(before_collector)
                     logger.warning("GGsel rate limited while polling")
                     break
                 except (RequestFailedError, ValidationError) as exc:
+                    self._rollback(before_collector)
                     logger.warning("GGsel poll failed: %s", exc)
                 except Exception:
+                    self._rollback(before_collector)
                     logger.exception("GGsel poll collector failed")
-        finally:
-            if persist:
-                await self._save_state()
+        except BaseException:
+            self._rollback(before_tick)
+            raise
+        if persist:
+            await self._save_state()
         return events
+
+    def _checkpoint(self) -> tuple[dict[str, Any], bool, int]:
+        return self._snapshot(), self._state_dirty, self._state_version
+
+    def _rollback(self, checkpoint: tuple[dict[str, Any], bool, int]) -> None:
+        snapshot, self._state_dirty, self._state_version = checkpoint
+        self._restore_state(snapshot)
 
     async def _chat_events(self) -> list[Any]:
         items = await self._chat_items()
@@ -193,7 +220,7 @@ class EventListener:
                 continue
 
             try:
-                rows = await self._messages_after(item.id_i, known.last_id)
+                rows, pending = await self._messages_after(item.id_i, known.last_id)
             except (RateLimitedError, RequestFailedError, ValidationError) as exc:
                 logger.warning("GGsel chat %s history failed: %s", item.id_i, exc)
                 continue
@@ -207,6 +234,7 @@ class EventListener:
             last_id = max((row.id for row in rows), default=known.last_id)
             if last_id > known.last_id:
                 known.last_id = last_id
+            known.pending = pending
             known.last_at = _iso(item.last_message)
             known.count = item.cnt_msg
             changed = True
@@ -233,7 +261,7 @@ class EventListener:
         if not self._recent(item.last_message):
             return await self._baseline_chat(item), []
 
-        rows = await self._messages_after(item.id_i, 0)
+        rows, pending = await self._messages_after(item.id_i, 0)
         events: list[Any] = []
         for row in rows:
             if row.seller and not self.include_own:
@@ -246,6 +274,7 @@ class EventListener:
             last_id=max((row.id for row in rows), default=0),
             last_at=_iso(item.last_message),
             count=item.cnt_msg,
+            pending=pending,
         )
         return state, events
 
@@ -282,9 +311,12 @@ class EventListener:
             count=item.cnt_msg,
         )
 
-    async def _messages_after(self, chat_id: int, last_id: int) -> list[ChatMessageSchema]:
+    async def _messages_after(
+        self, chat_id: int, last_id: int
+    ) -> tuple[list[ChatMessageSchema], bool]:
         collected: dict[int, ChatMessageSchema] = {}
         cursor = last_id
+        pending = False
         for _ in range(self.history_batches):
             rows = await self._client_history(
                 chat_id,
@@ -300,7 +332,10 @@ class EventListener:
             for row in fresh:
                 collected[row.id] = row
             cursor = max(collected)
-        return [collected[key] for key in sorted(collected)]
+        else:
+            # Exhausting the work budget is not proof the history is exhausted.
+            pending = True
+        return [collected[key] for key in sorted(collected)], pending
 
     async def _client_history(
         self,
@@ -318,7 +353,7 @@ class EventListener:
         )
 
     def _chat_changed(self, item: ChatItem, known: _ChatState) -> bool:
-        if item.cnt_new:
+        if known.pending or item.cnt_new:
             return True
         if item.cnt_msg is not None and known.count is not None and item.cnt_msg != known.count:
             return True
@@ -330,10 +365,10 @@ class EventListener:
             top=self.sales_top,
             seller_id=self.client.seller_id,
         )
-        rows = response.sales
+        rows = list({row.invoice_id: row for row in response.sales}.values())
         ids = [row.invoice_id for row in rows]
         if not self._sales_ready:
-            self._sales = ids[: self.state_limit]
+            self._sales = ids[: self._sales_limit]
             self._sales_ready = True
             self._mark_state_dirty()
             return []
@@ -349,7 +384,7 @@ class EventListener:
                 self.sales_top,
             )
         self._sales = (ids + [sale_id for sale_id in self._sales if sale_id not in seen])[
-            : self.state_limit
+            : self._sales_limit
         ]
         self._mark_state_dirty()
         fresh.sort(key=lambda row: (row.date.timestamp() if row.date else 0.0, row.invoice_id))
@@ -360,10 +395,11 @@ class EventListener:
     async def _review_events(self) -> list[Any]:
         service = self.client._require_raw().reviews
         response = await service.reviews(page=1, count=self.reviews_page_size)
-        rows = list(response.reviews)
-        ids = [row.id for row in rows]
+        by_id = {row.id: row for row in response.reviews}
+        rows = list(by_id.values())
+        ids = list(by_id)
         if not self._reviews_ready:
-            self._reviews = ids[: self.state_limit]
+            self._reviews = ids[: self._reviews_limit]
             self._reviews_ready = True
             self._mark_state_dirty()
             return []
@@ -378,8 +414,10 @@ class EventListener:
         ):
             page += 1
             response = await service.reviews(page=page, count=self.reviews_page_size)
-            rows.extend(row for row in response.reviews if row.id not in ids)
-            ids = [row.id for row in rows]
+            for row in response.reviews:
+                by_id.setdefault(row.id, row)
+            rows = list(by_id.values())
+            ids = list(by_id)
 
         fresh = [row for row in rows if row.id not in known]
         if not fresh:
@@ -390,7 +428,7 @@ class EventListener:
             )
         seen = set(ids)
         self._reviews = (ids + [review_id for review_id in self._reviews if review_id not in seen])[
-            : self.state_limit
+            : self._reviews_limit
         ]
         self._mark_state_dirty()
         fresh.sort(key=lambda row: row.id)
@@ -445,12 +483,13 @@ class EventListener:
                 last_id=int(row.get("last_id") or 0),
                 last_at=row.get("last_at"),
                 count=None if row.get("count") is None else int(row["count"]),
+                pending=bool(row.get("pending", False)),
             )
         self._chats = chats
         self._chats_ready = bool(data.get("chats_ready"))
-        self._sales = self._id_list(data.get("sales"), "sales")[: self.state_limit]
+        self._sales = self._id_list(data.get("sales"), "sales")[: self._sales_limit]
         self._sales_ready = bool(data.get("sales_ready"))
-        self._reviews = self._id_list(data.get("reviews"), "reviews")[: self.state_limit]
+        self._reviews = self._id_list(data.get("reviews"), "reviews")[: self._reviews_limit]
         self._reviews_ready = bool(data.get("reviews_ready"))
 
     @staticmethod
@@ -478,13 +517,14 @@ class EventListener:
                     "last_id": state.last_id,
                     "last_at": state.last_at,
                     "count": state.count,
+                    **({"pending": True} if state.pending else {}),
                 }
                 for chat_id, state in self._chats.items()
             },
             "chats_ready": self._chats_ready,
-            "sales": self._sales,
+            "sales": list(self._sales),
             "sales_ready": self._sales_ready,
-            "reviews": self._reviews,
+            "reviews": list(self._reviews),
             "reviews_ready": self._reviews_ready,
         }
 

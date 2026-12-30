@@ -91,6 +91,10 @@ class MessageNotDeliveredError(RequestFailedError):
         super().__init__(message or "", status_code=status_code, body=body)
 
 
+class MessageDeliveryUncertainError(MessageNotDeliveredError):
+    """The request may have been accepted; do not resend without reconciliation."""
+
+
 class FeedbackEditingError(RequestFailedError):
     def __init__(
         self,

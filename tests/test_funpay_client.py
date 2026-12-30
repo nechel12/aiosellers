@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+
 from aiosellers.funpay import FunPay, FunPayClientConfig
 from aiosellers.funpay.entities.lot import LotFields
 from aiosellers.funpay.raw import RawAPI
@@ -45,7 +47,15 @@ class _Transport:
         return SimpleNamespace(status_code=200, text="{}", json=lambda: {})
 
 
-def _sent(chat_id: int) -> dict:
+class _OfflineTLSClient:
+    def __init__(self, **kwargs):
+        self.cookies = httpx.Cookies(kwargs.get("cookies"))
+
+    async def aclose(self):
+        pass
+
+
+def _sent(chat_id: int, *, image=False) -> dict:
     return {
         "response": {},
         "objects": [
@@ -57,7 +67,11 @@ def _sent(chat_id: int) -> dict:
                         {
                             "id": 15,
                             "author": 5,
-                            "html": '<div class="chat-msg-text">hi</div>',
+                            "html": (
+                                '<a class="chat-img-link" href="image/9" data-image-id="9"><img alt="photo"></a>'
+                                if image
+                                else '<div class="chat-msg-text">hi</div>'
+                            ),
                         }
                     ],
                 },
@@ -102,7 +116,22 @@ class FunPayClientTests(unittest.IsolatedAsyncioTestCase):
 
         async def request(method, path, **kwargs):
             transport.calls.append((method, path, kwargs))
-            return SimpleNamespace(status_code=200, text="{}", json=lambda: _sent(3))
+            data = kwargs.get("data", {})
+            if data.get("request") == "false":
+                body = {
+                    "objects": [
+                        {
+                            "type": "chat_bookmarks",
+                            "data": (
+                                '<a class="contact-item" data-id="3" data-node-msg="14">'
+                                '<div class="contact-item-message">old</div></a>'
+                            ),
+                        }
+                    ]
+                }
+            else:
+                body = _sent(3, image="image_id" in json.loads(data["request"])["data"])
+            return SimpleNamespace(status_code=200, text="{}", json=lambda: body)
 
         transport.request = request  # type: ignore[method-assign]
         raw = RawChats(transport)  # type: ignore[arg-type]
@@ -129,7 +158,10 @@ class FunPayClientTests(unittest.IsolatedAsyncioTestCase):
             del self, method, path, kwargs
             return _Response()
 
-        with patch.object(FunPayTransport, "request", request):
+        with (
+            patch("tls_requests.AsyncClient", _OfflineTLSClient),
+            patch.object(FunPayTransport, "request", request),
+        ):
             async with FunPay("key") as client:
                 self.assertEqual(client.account_id, 5)
             self.assertIsNone(client.account_id)
@@ -141,10 +173,11 @@ class FunPayClientTests(unittest.IsolatedAsyncioTestCase):
             headers: dict = {"set-cookie": "golden_seal=from-header; path=/"}
             cookies = {"PHPSESSID": "php-value", "golden_seal": "seal-value"}
 
-        transport = FunPayTransport(FunPayClientConfig(golden_key="key"))
+        with patch("tls_requests.AsyncClient", _OfflineTLSClient):
+            transport = FunPayTransport(FunPayClientConfig(golden_key="key"))
         try:
             transport._absorb(_Response())
-            stored = {cookie.name: cookie.value for cookie in transport._client.cookies.cookiejar}
+            stored = {cookie.name: cookie.value for cookie in transport._client.cookies.jar}
         finally:
             await transport.close()
         self.assertEqual(stored["golden_seal"], "seal-value")

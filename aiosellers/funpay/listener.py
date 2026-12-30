@@ -38,7 +38,7 @@ from .exceptions import (
     UnauthorizedError,
 )
 from .parsers.chats import parse_bookmarks
-from .schemas import MessageTypes, OrderSide, OrderStatuses
+from .schemas import ChatShortcut, MessageTypes, OrderSide, OrderStatuses
 
 if TYPE_CHECKING:
     from .funpay import FunPay
@@ -98,6 +98,8 @@ class EventListener:
         self._order_attempts = 0
         self._purchase_attempts = 0
         self._chat_history_attempts: dict[int, int] = {}
+        self._chat_history_retry_after: dict[int, float] = {}
+        self._pending_chats: dict[int, ChatShortcut] = {}
         self.state = state
         self.sent_history_limit = max(1, sent_history_limit)
         self.sent_ids: dict[int | str, set[int]] = {}
@@ -119,30 +121,23 @@ class EventListener:
         client._listener = self
         self.control = PollControl()
 
+    @staticmethod
+    def _canonical_chat_id(chat_id: int | str) -> int | str:
+        return int(chat_id) if isinstance(chat_id, str) and chat_id.isdigit() else chat_id
+
     def remember_sent(self, chat_id: int | str, message_id: int) -> None:
-        self._track_sent(chat_id, message_id)
-        if isinstance(chat_id, int):
-            self._track_sent(str(chat_id), message_id)
-        elif isinstance(chat_id, str) and chat_id.isdigit():
-            self._track_sent(int(chat_id), message_id)
+        chat_id = self._canonical_chat_id(chat_id)
+        ids = self.sent_ids.pop(chat_id, set())
+        ids.add(message_id)
+        while len(ids) > self.sent_history_limit:
+            ids.discard(min(ids))
+        self.sent_ids[chat_id] = ids
         while len(self.sent_ids) > self.chat_state_limit:
             self.sent_ids.pop(next(iter(self.sent_ids)))
         self._mark_state_dirty()
 
-    def _track_sent(self, chat_id: int | str, message_id: int) -> None:
-        ids = self.sent_ids.setdefault(chat_id, set())
-        ids.add(message_id)
-        while len(ids) > self.sent_history_limit:
-            ids.discard(min(ids))
-
     def was_sent(self, chat_id: int | str, message_id: int) -> bool:
-        if message_id in self.sent_ids.get(chat_id, ()):
-            return True
-        if isinstance(chat_id, int):
-            return message_id in self.sent_ids.get(str(chat_id), ())
-        if isinstance(chat_id, str) and chat_id.isdigit():
-            return message_id in self.sent_ids.get(int(chat_id), ())
-        return False
+        return message_id in self.sent_ids.get(self._canonical_chat_id(chat_id), ())
 
     async def listen(
         self,
@@ -200,7 +195,7 @@ class EventListener:
             logger.warning("FunPay session refresh failed: %s", exc)
             return []
         try:
-            return await self._collect(
+            events = await self._collect(
                 messages=messages, orders=orders, purchases=purchases, reviews=reviews
             )
         except RateLimitedError:
@@ -211,9 +206,9 @@ class EventListener:
         except _POLL_ERRORS as exc:
             logger.warning("FunPay poll failed: %s", exc)
             return []
-        finally:
-            if persist:
-                await self._save_state()
+        if persist:
+            await self._save_state()
+        return events
 
     async def _collect(self, *, messages: bool, orders: bool, purchases: bool, reviews: bool):
         account_id = self.client.account_id
@@ -239,12 +234,16 @@ class EventListener:
                 },
             ]
         )
+        if not isinstance(payload, dict) or not isinstance(payload.get("objects"), list):
+            raise RequestFailedError("Invalid runner poll response")
         bookmarks = None
         counters = None
-        for obj in payload.get("objects") or []:
+        for obj in payload["objects"]:
+            if not isinstance(obj, dict):
+                raise RequestFailedError("Invalid runner object")
             kind = obj.get("type")
             if obj.get("tag"):
-                if kind == "chat_bookmarks":
+                if kind == "chat_bookmarks" and messages:
                     self._chat_tag = obj["tag"]
                 elif kind == "orders_counters":
                     self._order_tag = obj["tag"]
@@ -253,16 +252,23 @@ class EventListener:
             elif kind == "orders_counters":
                 counters = obj
         events = []
-        if messages and bookmarks is not None:
+        if messages and (bookmarks is not None or self._pending_chats):
             try:
                 events.extend(await self._chat_events(bookmarks, reviews=reviews))
             except UnauthorizedError:
                 raise
             except _POLL_ERRORS as exc:
+                self._chat_tag = None
                 logger.warning("FunPay chat poll failed: %s", exc)
-        buyer, seller = _counts(counters)
         previous = self._last_counts
-        counters_known = counters is not None
+        try:
+            data = counters.get("data") if counters is not None else None
+            counters_known = isinstance(data, dict) and "buyer" in data and "seller" in data
+            buyer, seller = _counts(counters) if counters_known else previous or (0, 0)
+        except (ValueError, TypeError):
+            logger.warning("Invalid FunPay order counters; using last known values")
+            counters_known = False
+            buyer, seller = previous or (0, 0)
         if counters_known and previous != (buyer, seller):
             self._last_counts = (buyer, seller)
             self._mark_state_dirty()
@@ -274,18 +280,10 @@ class EventListener:
         # The runner counters change only when orders are added or removed; status-only
         # transitions are caught by the periodic full resync.
         fetch_sales = orders and (
-            not self._orders_ready
-            or not counters_known
-            or previous is None
-            or resync_due
-            or seller != previous[1]
+            not self._orders_ready or previous is None or resync_due or seller != previous[1]
         )
         fetch_purchases = purchases and (
-            not self._purchases_ready
-            or not counters_known
-            or previous is None
-            or resync_due
-            or buyer != previous[0]
+            not self._purchases_ready or previous is None or resync_due or buyer != previous[0]
         )
 
         if fetch_sales:
@@ -298,6 +296,11 @@ class EventListener:
                 self._next_order_resync = 0
             else:
                 events.extend(self._order_diff(rows, buyer, seller, complete=complete))
+                if (
+                    not complete
+                    and self._order_pages(self._order_attempts) < self.order_page_limit_max
+                ):
+                    self._next_order_resync = 0
         if fetch_purchases:
             try:
                 rows, complete = await self._purchase_rows(raw)
@@ -308,6 +311,11 @@ class EventListener:
                 self._next_order_resync = 0
             else:
                 events.extend(self._purchase_diff(rows, buyer, seller, complete=complete))
+                if (
+                    not complete
+                    and self._order_pages(self._purchase_attempts) < self.order_page_limit_max
+                ):
+                    self._next_order_resync = 0
         return events
 
     def _order_pages(self, attempts: int) -> int:
@@ -317,6 +325,7 @@ class EventListener:
         rows = []
         seen: set[str] = set()
         cursor = None
+        seen_cursors = set()
         pages = self._order_pages(self._order_attempts)
         for _ in range(pages):
             cursor, batch = await raw.orders.sales(cursor, {}, retry=False)
@@ -327,6 +336,10 @@ class EventListener:
             if not cursor:
                 self._order_attempts = 0
                 return rows, True
+            if cursor in seen_cursors:
+                logger.warning("Repeated FunPay sales cursor; abandoning incomplete scan")
+                return rows, False
+            seen_cursors.add(cursor)
         self._order_attempts = min(self._order_attempts + 1, 16)
         logger.warning(
             "FunPay sales pagination limit (%s pages) reached; retrying with a larger window",
@@ -338,6 +351,7 @@ class EventListener:
         rows = []
         seen: set[str] = set()
         cursor = None
+        seen_cursors = set()
         pages = self._order_pages(self._purchase_attempts)
         for _ in range(pages):
             cursor, batch = await raw.orders.purchases(cursor, retry=False)
@@ -348,6 +362,10 @@ class EventListener:
             if not cursor:
                 self._purchase_attempts = 0
                 return rows, True
+            if cursor in seen_cursors:
+                logger.warning("Repeated FunPay purchases cursor; abandoning incomplete scan")
+                return rows, False
+            seen_cursors.add(cursor)
         self._purchase_attempts = min(self._purchase_attempts + 1, 16)
         logger.warning(
             "FunPay purchases pagination limit (%s pages) reached; retrying with a larger window",
@@ -355,16 +373,26 @@ class EventListener:
         )
         return rows, False
 
-    async def _chat_events(self, obj: dict, *, reviews: bool):
-        data = obj.get("data")
-        html = data.get("html") if isinstance(data, dict) else data
-        shortcuts = parse_bookmarks(
-            html if isinstance(html, str) else "",
-            self_id=self.client.account_id or 0,
-        )
+    async def _chat_events(self, obj: dict | None, *, reviews: bool):
+        shortcuts = []
+        if obj is not None:
+            data = obj.get("data")
+            html = data.get("html") if isinstance(data, dict) else data
+            if html is False or html is None:
+                obj = None
+            elif not isinstance(html, str):
+                raise RequestFailedError("Invalid chat bookmarks response")
+            else:
+                shortcuts = parse_bookmarks(html, self_id=self.client.account_id or 0)
+        # Never rotate the entire bookmark list through a smaller cursor cache.
+        # The recovery window explicitly tracks the most recently active chats.
+        ranked = sorted(shortcuts, key=lambda chat: chat.node_message_id, reverse=True)
+        tracked = ranked[: self.chat_state_limit]
         if not self._chat_ready:
+            if obj is None:
+                return []
             events: list[FunPayEvent] = []
-            for shortcut in shortcuts:
+            for shortcut in tracked:
                 events.append(
                     InitialChatEvent(
                         client=self.client, chat=self.client.chats._from_shortcut(shortcut)
@@ -381,25 +409,31 @@ class EventListener:
             self._chat_ready = True
             self._mark_state_dirty()
             return events
-        changed = []
-        for shortcut in shortcuts:
+        # Remember unfinished deltas independently of the runner tag. Even if
+        # the next poll omits unchanged bookmarks, the pending history is retried.
+        for shortcut in tracked:
             previous = self._chats.get(shortcut.id)
             stored = previous[0] if previous else 0
-            if shortcut.node_message_id > stored:
-                changed.append((shortcut, stored))
-        if not changed:
-            return []
-        events = [
-            ChatsListChangedEvent(
-                client=self.client,
-                chat=self.client.chats._from_shortcut(changed[0][0]),
-            )
-        ]
+            pending = self._pending_chats.get(shortcut.id)
+            if shortcut.node_message_id > stored and (
+                pending is None or pending.node_message_id <= shortcut.node_message_id
+            ):
+                self._pending_chats[shortcut.id] = shortcut
+        if len(self._pending_chats) > self.chat_state_limit:
+            keep = sorted(
+                self._pending_chats.values(), key=lambda chat: chat.node_message_id, reverse=True
+            )[: self.chat_state_limit]
+            self._pending_chats = {chat.id: chat for chat in keep}
+            logger.warning("FunPay pending chat recovery window exceeded")
+        events = []
         raw = self.client._raw
         assert raw is not None
-        for shortcut, stored in changed:
+        for shortcut in list(self._pending_chats.values()):
+            if time.monotonic() < self._chat_history_retry_after.get(shortcut.id, 0):
+                continue
+            previous = self._chats.get(shortcut.id)
+            stored = previous[0] if previous else 0
             chat = self.client.chats._from_shortcut(shortcut)
-            events.append(LastChatMessageChangedEvent(client=self.client, chat=chat))
             try:
                 history, complete = await self._history_since(
                     raw, shortcut.id, shortcut.node_message_id, stored
@@ -408,21 +442,14 @@ class EventListener:
                 raise
             except Exception:
                 logger.exception("FunPay history failed for chat %s", shortcut.id)
-                # Keep the old cursor so the next tick retries the same gap.
-                self._store_chat_cursor(
-                    shortcut.id,
-                    (stored, shortcut.user_message_id, shortcut.last_message_text),
-                )
-                self._mark_state_dirty()
+                self._chat_tag = None
                 continue
             if not complete:
-                # Do not emit a partial gap or advance past messages still to be fetched.
-                self._store_chat_cursor(
-                    shortcut.id,
-                    (stored, shortcut.user_message_id, shortcut.last_message_text),
-                )
-                self._mark_state_dirty()
+                self._chat_tag = None
                 continue
+            if not events:
+                events.append(ChatsListChangedEvent(client=self.client, chat=chat))
+            events.append(LastChatMessageChangedEvent(client=self.client, chat=chat))
             for snap in history:
                 message = self.client.chats._message(snap)
                 events.extend(message_events(self.client, chat, message, reviews=reviews))
@@ -434,13 +461,18 @@ class EventListener:
                     shortcut.last_message_text,
                 ),
             )
+            self._pending_chats.pop(shortcut.id, None)
             self._mark_state_dirty()
         return events
 
     def _store_chat_cursor(self, chat_id: int, value: tuple[int, int, str]) -> None:
+        self._chats.pop(chat_id, None)
         self._chats[chat_id] = value
         while len(self._chats) > self.chat_state_limit:
-            self._chats.pop(next(iter(self._chats)))
+            evicted = next(iter(self._chats))
+            del self._chats[evicted]
+            self._chat_history_attempts.pop(evicted, None)
+            self._chat_history_retry_after.pop(evicted, None)
 
     async def _history_since(self, raw, chat_id: int, newest_id: int, stored: int):
         """Read history pages until the stored cursor is reached.
@@ -475,12 +507,25 @@ class EventListener:
                 complete = True
                 break
             last = oldest
+        complete = complete and (newest_id <= stored or newest_id in collected)
         if complete:
             self._chat_history_attempts.pop(chat_id, None)
+            self._chat_history_retry_after.pop(chat_id, None)
         else:
+            self._chat_history_attempts.pop(chat_id, None)
             self._chat_history_attempts[chat_id] = min(attempts + 1, 16)
+            while len(self._chat_history_attempts) > self.chat_state_limit:
+                evicted = next(iter(self._chat_history_attempts))
+                del self._chat_history_attempts[evicted]
+                self._chat_history_retry_after.pop(evicted, None)
+            if batches >= self.chat_history_max_batches:
+                # The configured recovery window is exhausted. Stop hammering
+                # the same large gap each poll, but keep the pending cursor.
+                self._chat_history_retry_after[chat_id] = time.monotonic() + min(
+                    300, 30 * (2 ** min(attempts, 4))
+                )
             logger.warning(
-                "FunPay chat %s history gap exceeds %s pages; retrying with a larger window",
+                "FunPay chat %s history gap is incomplete after %s pages; cursor retained",
                 chat_id,
                 batches,
             )
@@ -598,13 +643,18 @@ class EventListener:
         self._state_loaded = True
         if not isinstance(data, dict) or data.get("version") != 1:
             return True
+        live_sent = [
+            (chat, message_id) for chat, ids in self.sent_ids.items() for message_id in ids
+        ]
         try:
             self._restore_state(data)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
             logger.warning("FunPay state is malformed, starting fresh: %s", exc)
             self._reset_state()
         else:
             self._state_dirty = False
+        for chat, message_id in live_sent:
+            self.remember_sent(chat, message_id)
         return True
 
     def _reset_state(self) -> None:
@@ -617,6 +667,8 @@ class EventListener:
         self._purchases_ready = False
         self._last_counts = None
         self._chat_history_attempts.clear()
+        self._chat_history_retry_after.clear()
+        self._pending_chats.clear()
         self._state_dirty = False
 
     def _restore_state(self, data: dict[str, Any]) -> None:
@@ -634,6 +686,8 @@ class EventListener:
         if not isinstance(ready, list) or len(ready) != 3:
             raise ValueError("ready must hold three flags")
         counts = data.get("last_counts")
+        if counts is not None and (not isinstance(counts, list) or len(counts) != 2):
+            raise ValueError("last_counts must hold two counters")
         last_counts = None if counts is None else (int(counts[0]), int(counts[1]))
         raw_sent = data.get("sent") or []
         if not isinstance(raw_sent, list):

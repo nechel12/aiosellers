@@ -70,7 +70,7 @@ Set `error_policy="raise"` to propagate a listener exception and stop all
 streams (appropriate for a single-session worker). Use `error_policy="yield"`
 to receive an `EventKind.ERROR` for the affected session while others continue.
 In Python, `event.error` retains the original exception. The default `"log"`
-keeps the historical behavior. Use `contextlib.aclosing()` to close the stream
+logs a safe exception type rather than a raw exception/traceback. Use `contextlib.aclosing()` to close the stream
 explicitly on early exit.
 
 ```python
@@ -87,6 +87,10 @@ requests the next item. Persist or handle the current event before requesting
 another one to keep that listener's checkpoint behind the consumer. This
 does not extend a platform's recovery window or guarantee exactly-once
 delivery. Buffered mode can advance a source checkpoint after enqueueing.
+Checkpointing is best effort, not a transactional acknowledgement of a
+handler's external side effects. Keep event handlers idempotent. Use a single
+active listener/checkpoint owner per platform account across clients, processes
+and hubs; concurrent streams sharing an account checkpoint are unsupported.
 
 ### State stores
 
@@ -107,11 +111,23 @@ from aiosellers.funpay import FunPay, FunPayClientConfig
 - `FunPay(golden_key)` or `FunPay(FunPayClientConfig(...))`.
 - `client.account` — profile and runner identity.
 - `client.chats` — chat shortcuts and message history.
-- `client.orders` — sales, purchases and order cards.
+- `client.orders` — sales, purchases and order cards. Paginated `list()`
+  returns a server page and a continuation cursor: its limit is a soft page-size
+  bound when continuation exists; use `iter(limit=...)` for a total item cap.
 - `client.lots` — own lots and lot management.
 - `client.categories` — categories and subcategories.
-- `client.finance` — balance, transactions and wallets.
+- `client.finance` — balance, transactions and wallets. As for orders, a
+  continuation refers to an entire server page. Use `iter_transactions`
+  for a strict total cap; its historical limit=0 means unlimited.
+- FunPay text/image sends require a correlated receipt; if the platform
+  omits the matching image ID or confirmation is ambiguous,
+  `aiosellers.funpay.exceptions.MessageDeliveryUncertainError` is raised
+  without resending the operation.
 - `client.listen(...)` and `client.start_polling(...)`.
+- `client.replay_messages(...)` reads existing chat history over the network;
+  `backtest_messages(...)` dispatches registered handlers and does not block
+  their real writes. Use the print-only example or mocked handlers for safe
+  testing.
 
 Important config fields: `golden_key`, `poll_interval`, `request_timeout`,
 `max_concurrent_requests`, `state`, `bot_mark`, `handler_timeout`,
@@ -174,7 +190,15 @@ from aiosellers.ggsel import GGsel, GGselClientConfig
 
 GGsel uses Seller API V1 with a signed login, token refresh and polling. There
 are no webhooks; a configured `StateStore` keeps chat/sale/review cursors across
-restarts.
+restarts. An unfinished message backlog is persisted and polled even if
+chat metadata is unchanged. For sales/reviews, the retention window is at least
+the configured active polling window, so a deliberately small state_limit is
+a target, not a hard cap on those two dedup windows. An older state that already
+discarded IDs may require application deduplication during its first refill.
+
+Price changes return an asynchronous task ID. A missing task ID is an error;
+the cached product price remains the last confirmed value. Check the task
+result, then call Product.refresh() before regarding the price as applied.
 
 ## Errors and reliability
 
@@ -190,9 +214,17 @@ Transport behavior:
 
 - GET requests retry transient network/5xx failures.
 - POST requests are not retried unless the platform operation is explicitly
-  marked safe to retry.
+  marked safe to retry. FunPay's MessageDeliveryUncertainError means the
+  send may have occurred; reconcile instead of resending blindly.
+- PlayerOK's DealStatusNotConfirmedError means the requested state was not
+  observed. A PartialMessageDeliveryError provides the confirmed photo ID when
+  the text result is uncertain; do not retry the whole text+photo operation.
+  PaginationError signals invalid/repeated cursors.
 - `Retry-After` is honored.
-- Event handlers have a timeout and a concurrency limit.
+- Event handlers have a timeout and a concurrency limit. FunPay supports
+  raise_handler_errors=True to stop polling before checkpoint on handler
+  failures; use idempotent handlers to replay safely. The default stays
+  best-effort.
 
 ## Examples
 

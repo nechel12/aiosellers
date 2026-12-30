@@ -160,9 +160,9 @@ class RawItemsService:
 
         files = None
         file_handles = []
-        if add_attachments:
-            files = {}
-            try:
+        try:
+            if add_attachments:
+                files = {}
                 for i, attachment in enumerate(add_attachments):
                     file_obj, should_close = await prepare_image_file(
                         attachment, proxy=self._transport.config.proxy
@@ -170,12 +170,6 @@ class RawItemsService:
                     files[str(i + 1)] = file_obj
                     if should_close:
                         file_handles.append(file_obj)
-            except Exception:
-                for f in file_handles:
-                    f.close()
-                raise
-
-        try:
             response = await self._transport.request("post", "graphql", payload, files=files)
         finally:
             for f in file_handles:

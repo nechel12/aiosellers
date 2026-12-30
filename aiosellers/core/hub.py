@@ -145,10 +145,10 @@ class SellerHub:
         for session, result in zip(self._sessions.values(), results):
             if isinstance(result, BaseException):
                 logger.warning(
-                    "Failed to close %s session %s",
+                    "Failed to close %s session %s (%s)",
                     session.platform.value,
                     session.id,
-                    exc_info=result,
+                    type(result).__name__,
                 )
 
     async def __aenter__(self) -> SellerHub:
@@ -215,8 +215,11 @@ class SellerHub:
             except Exception as exc:
                 error = exc
                 if error_policy == "log":
-                    logger.exception(
-                        "Listener of %s session %s stopped", session.platform.value, session.id
+                    logger.warning(
+                        "Listener of %s session %s stopped (%s)",
+                        session.platform.value,
+                        session.id,
+                        type(exc).__name__,
                     )
             if closing:
                 return

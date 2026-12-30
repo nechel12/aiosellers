@@ -25,6 +25,8 @@ class FunPayClientConfig:
         session_refresh_seconds: How long a parsed home page stays fresh.
         handler_timeout: Max seconds a single event handler may run (None disables).
         max_concurrent_handlers: How many handlers of one event run in parallel.
+        raise_handler_errors: Stop polling before checkpoint on handler failure.
+            False preserves best-effort dispatch; True permits replay on restart.
         max_concurrent_requests: How many HTTP requests one session may run at once.
         state: Optional store for cursors and dedup windows that survive restarts.
         bot_mark: Add the invisible BOT_MARK to outgoing messages and reviews.
@@ -45,3 +47,4 @@ class FunPayClientConfig:
     max_concurrent_requests: int = 4
     state: StateStore | None = None
     bot_mark: bool = True
+    raise_handler_errors: bool = False

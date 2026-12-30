@@ -1,4 +1,4 @@
-"""List transactions, cancel a pending one, and read cards.
+"""List pending transactions and cards without changing them.
 
 uv run python examples/transactions.py
 """
@@ -16,8 +16,6 @@ async def main() -> None:
         )
         for transaction in transactions:
             print(transaction.operation, transaction.value, transaction.status)
-            if transaction.status is TransactionStatuses.PENDING:
-                await transaction.cancel()
 
         for bank in await client.transactions.sbp_banks():
             print(bank.name)

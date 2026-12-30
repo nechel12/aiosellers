@@ -85,11 +85,17 @@ def parse_history(
         soup = BeautifulSoup(html.replace("<br>", "\n"), "lxml")
         image_link = None
         image_name = None
+        image_id = None
         image = soup.select_one("a.chat-img-link")
         if image is not None:
             image_link = attr(image, "href") or None
             img = image.select_one("img") or soup.select_one("img")
             image_name = (attr(img, "alt") or None) if img is not None else None
+            raw_id = item.get("image_id") or attr(image, "data-image-id")
+            if not raw_id and img is not None:
+                raw_id = attr(img, "data-image-id")
+            if raw_id is not None and str(raw_id).isdigit():
+                image_id = int(raw_id)
             text = None
             by_bot = False
         else:
@@ -135,6 +141,7 @@ def parse_history(
                 interlocutor_id=interlocutor_id,
                 image_link=image_link,
                 image_name=image_name,
+                image_id=image_id,
                 type=MessageTypes.NON_SYSTEM if author != 0 else classify_message(text),
                 by_bot=by_bot,
                 badge=badge,

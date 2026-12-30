@@ -4,6 +4,7 @@ import builtins
 from typing import TYPE_CHECKING, AsyncIterator
 
 from ..core.exceptions import MessageNotDeliveredError
+from ..core.pagination import next_cursor
 from ..core.types import ImageInput
 from ..entities.chat import Chat, ChatMessage
 from ..entities.file import File
@@ -54,6 +55,7 @@ class ChatMessagesAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().chats.get_chat_messages(
@@ -61,20 +63,22 @@ class ChatMessagesAPI:
             )
             if response is None or not response.messages:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for msg in response.messages:
                 result.append(self._create_message(msg, chat_id))
 
             remain -= len(response.messages)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
     async def iter(self, chat_id: str, *, cursor: str | None = None) -> AsyncIterator[ChatMessage]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().chats.get_chat_messages(
@@ -82,13 +86,14 @@ class ChatMessagesAPI:
             )
             if response is None or not response.messages:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for msg in response.messages:
                 yield self._create_message(msg, chat_id)
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
 
 class ChatAPI:
@@ -171,6 +176,7 @@ class ChatAPI:
         result = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while remain > 0:
             response = await self._client._require_raw().chats.get_chats(
@@ -182,6 +188,7 @@ class ChatAPI:
             )
             if response is None or not response.chats:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             added = 0
             for schema in response.chats:
@@ -206,9 +213,9 @@ class ChatAPI:
 
             remain -= added
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
         return result[:limit]
 
@@ -222,6 +229,7 @@ class ChatAPI:
         unread_only: bool = False,
     ) -> AsyncIterator[Chat]:
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
 
         while True:
             response = await self._client._require_raw().chats.get_chats(
@@ -232,6 +240,7 @@ class ChatAPI:
             )
             if response is None or not response.chats:
                 return
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
 
             for schema in response.chats:
                 chat = self._create_chat(schema)
@@ -247,9 +256,9 @@ class ChatAPI:
 
                 yield chat
 
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
 
     async def send_message(
         self,
@@ -286,19 +295,21 @@ class ChatAPI:
         result: builtins.list[MessageTemplate] = []
         remain = limit
         current_cursor = cursor
+        seen_cursors: set[str] = {cursor} if cursor is not None else set()
         while remain > 0:
             response = await self._client._require_raw().chats.get_message_templates(
                 template_type, count=min(24, remain), after_cursor=current_cursor
             )
             if response is None or not response.templates:
                 break
+            upcoming_cursor = next_cursor(response.page_info, seen_cursors)
             result.extend(response.templates)
             if len(result) >= limit:
                 break
             remain -= len(response.templates)
-            if not response.page_info.has_next_page or not response.page_info.end_cursor:
+            current_cursor = upcoming_cursor
+            if current_cursor is None:
                 break
-            current_cursor = response.page_info.end_cursor
         return result[:limit]
 
     async def upload_image(self, chat_id: str, image: ImageInput) -> TemporaryAttachment | None:
