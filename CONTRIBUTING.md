@@ -23,8 +23,9 @@ Run these checks before submitting a change:
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy aiosellers
-uv run pytest -q --cov=aiosellers --cov-fail-under=65
+uv run mypy aiosellers examples
+uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=json:coverage.json
+uv run python scripts/check_coverage.py
 ```
 
 For packaging changes, build and inspect the artifacts:
@@ -50,7 +51,8 @@ uv run python examples/ggsel_account.py
 - Do not commit secrets, `.env` files, SQLite state files, `dist/`, or build
   artifacts.
 - With locked dependencies, CI runs Ruff lint and format checks,
-  mypy, and pytest (minimum 65% coverage) on Python 3.12, 3.13, and 3.14.
+  mypy (including examples), and offline pytest on Python 3.12, 3.13, and 3.14.
+  CI requires at least 74% line coverage and 51% branch coverage.
   It also builds and smoke-tests the wheel under Python 3.12.
 
 ## Adding a platform adapter

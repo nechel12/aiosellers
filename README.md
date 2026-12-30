@@ -191,9 +191,8 @@ asyncio.run(main())
 
 ## Quick Start: GGsel
 
-The GGsel adapter uses the official Seller API V1: the client signs a login
-request with the API key, keeps the access token and polls chats, sales and
-reviews because GGsel has no webhooks.
+The GGsel adapter signs a login request to the official Seller API V1 with the
+API key, caches the access token and polls chats, sales and reviews.
 
 ```python
 import asyncio
@@ -318,14 +317,11 @@ snapshot is ignored with a warning, and a failed write never stops polling.
 ## Examples
 
 Runnable samples are in [`examples/`](https://github.com/nechel12/aiosellers/tree/main/examples).
-They require real credentials and connect to the platforms. The examples do not
-intentionally mutate accounts by default: transaction and deal examples never
-cancel transactions or change deal status. Bot and review samples print what
-they would send unless explicitly run with `--send-replies`, which sends real
-messages/review responses. Add application-level idempotency before using live
-replies. The backtest example only prints history retrieved via the API; it is
-not an offline simulator. Library `backtest_messages()` dispatches registered
-handlers, which can perform real writes.
+They require real credentials and connect to the platforms. Transaction and deal examples list data without canceling transactions or changing
+statuses. Bot and review examples print replies by default; `--send-replies`
+enables real messages or review replies. Make live handlers idempotent. The
+backtest example prints history from the API, not an offline simulation.
+`backtest_messages()` invokes registered handlers, which may write to the platform.
 
 | Script | What it does |
 |:-------|:-------------|
@@ -353,6 +349,9 @@ uv run python examples/ggsel_account.py
 
 ## Development Status: PlayerOK
 
+A check mark indicates that an interface is implemented, not that every operation
+or live platform response is covered.
+
 | Module                 | Raw API | High-level |
 |:-----------------------|:-------:|:----------:|
 | **Account**            |    ✅    |     ✅      |
@@ -376,10 +375,6 @@ uv run python examples/ggsel_account.py
 | **Event Feed**    |    ✅    |     ✅      |
 
 ## Development Status: GGsel
-
-GGsel is covered through the official Seller API V1 (`https://seller.ggsel.com/`).
-There are no webhooks, so the listener polls chats, sales and reviews with
-durable cursors when a `StateStore` is configured.
 
 | Module                  | Raw API | High-level |
 |:------------------------|:-------:|:----------:|
@@ -423,7 +418,8 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy aiosellers examples
-uv run pytest -q --cov=aiosellers --cov-fail-under=65
+uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=json:coverage.json
+uv run python scripts/check_coverage.py
 
 # Build locally without accessing a marketplace.
 uv build
@@ -458,9 +454,7 @@ for participation guidelines. Maintainers can follow
 The code is licensed under Apache-2.0; see
 [LICENSE](https://github.com/nechel12/aiosellers/blob/main/LICENSE) and
 [NOTICE](https://github.com/nechel12/aiosellers/blob/main/NOTICE), which lists
-what this fork adds relative to upstream. The upstream copyright and license
-notices are preserved. The PyPI package `aiosellers` is maintained by the
-upstream project and is not associated with this distribution.
+what this fork adds relative to upstream. The upstream copyright and license notices are preserved.
 
 ---
 

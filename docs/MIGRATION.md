@@ -20,8 +20,19 @@ The import package is always:
 import aiosellers
 ```
 
-## Updating from 0.5.0 (next release)
+## Updating from 0.5.0 to 0.6.0
 
+- FunPay `orders.list()` and `finance.transactions()` now return whole server
+  pages rather than truncating to a positive limit; use `orders.iter(limit=...)`
+  and `finance.iter_transactions(limit=...)` for exact total limits.
+- FunPay may raise `MessageDeliveryUncertainError` when a send cannot be matched
+  to a receipt. Reconcile against history instead of retrying automatically.
+- PlayerOK refuses a second active listener on the same client. Expect
+  `PaginationError`, `DealStatusNotConfirmedError` and
+  `PartialMessageDeliveryError` when the corresponding operation cannot be
+  confirmed. Do not retry a combined message when its photo is already sent.
+- GGsel price updates return a task ID and leave cached prices unchanged until
+  refreshed; check task status and call `Product.refresh()`.
 - Example bots and review handlers now log by default; `--send-replies`
   explicitly enables real chat/review writes. Deal and transaction examples
   no longer change status or cancel operations.

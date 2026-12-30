@@ -4,30 +4,50 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-- FunPay no longer repeats accepted sends on verification failures, correlates
-  outgoing receipts, retries pending history independently of bookmark tags,
-  rejects invalid order/feedback responses, validates persisted count shape,
-  and provides an opt-in fail-fast handler policy.
-- GGsel fixes cursor/page geometry, retains unfinished history and sufficient
-  dedup windows, rolls back failed event collection, and validates asynchronous
-  price and message acknowledgments without optimistic price updates.
-- PlayerOK retries reconnect synchronization, validates mutation postconditions
-  and pagination progress, bounds chat subscriptions/cache entries, stops
-  duplicate active streams, closes owned files on cancellation, and types
-  specialized event decorators; reject invalid card deletion acknowledgments.
-- SQLite state operations retain exclusivity during thread cancellation.
-- CI tests branch coverage, types examples, pins Actions by commit, checks the
-  actual installed wheel and verifies signed release tags before publishing.
-- Add opt-in TLS library SHA-256 verification before transport construction.
+## [0.6.0] - 2026-12-30
+
+### Fixed
+
+- FunPay does not resend a message if the first send may have succeeded but
+  confirmation failed. Match the receipt to the outgoing message.
+- FunPay retries unfinished message history even when the bookmark tag is
+  unchanged. Reject malformed order and review responses, and recover from
+  invalid order-counter state.
+- GGsel keeps page sizes fixed, resumes unfinished message history after a
+  restart, avoids duplicate sale/review events from small retention windows,
+  and rolls back cursors on failed event collection.
+- PlayerOK retries synchronization after reconnect failures and raises an
+  error when a requested deal status is not confirmed or a pagination cursor
+  stops advancing.
+- PlayerOK releases evicted chat subscriptions, removes deleted items from
+  its cache, closes files on cancellation, and validates card deletion and
+  partial photo/message delivery results.
+- SQLite state operations retain their lock until the worker thread finishes,
+  even when the calling task is cancelled.
+
+### Added
+
+- Opt-in TLS library SHA-256 verification before constructing a transport.
+- FunPay `raise_handler_errors=True` to stop polling before checkpointing
+  failed handlers.
 
 ### Changed
 
-- Make transaction and deal examples read-only; chat and review bot examples
-  print by default and require explicit `--send-replies` to send real replies.
-  The FunPay sample greets paid sales only. The history replay example prints
-  events without invoking live bot handlers.
-- Document bounded recovery, single-account listener ownership, optional native
-  TLS digest verification, and the difference between replay and simulation.
+- FunPay list and finance page methods return complete server pages; use the
+  iterator methods to cap the total number of items.
+- PlayerOK refuses a second active listener on a single client and preserves
+  the event type in specialized decorators.
+- GGsel price updates require a task ID and leave cached prices unchanged
+  until refreshed. See the [migration guide](docs/MIGRATION.md) for updated
+  API error and delivery contracts.
+- Transaction and deal examples no longer cancel or complete operations.
+  Bot and review examples print by default; `--send-replies` enables real
+  replies. The history replay example prints API history without dispatching
+  application handlers.
+- CI runs offline tests, checks line and branch coverage, type-checks examples,
+  pins Actions by commit, checks the installed wheel and verifies signed tags
+  before publishing.
+- Document bounded recovery and single-account listener ownership.
 
 ## [0.5.0] - 2026-11-26
 

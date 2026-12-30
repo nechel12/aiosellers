@@ -6,8 +6,9 @@
 
 - [ ] `uv run ruff check .`
 - [ ] `uv run ruff format --check .`
-- [ ] `uv run mypy aiosellers`
-- [ ] `uv run pytest -q --cov=aiosellers --cov-fail-under=65`
+- [ ] `uv run mypy aiosellers examples`
+- [ ] `uv run python -m scripts.offline_tests -q --cov=aiosellers --cov-branch --cov-report=json:coverage.json`
+- [ ] `uv run python scripts/check_coverage.py`
 - [ ] `uv build` (if packaging changed)
 - [ ] Example run against a test account (if an example changed)
 
