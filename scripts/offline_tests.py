@@ -11,7 +11,13 @@ import sys
 
 import pytest
 
-CREDENTIALS = ("FUNPAY_GOLDEN_KEY", "PLAYEROK_ACCESS_TOKEN", "GGSEL_API_KEY", "GGSEL_SELLER_ID")
+CREDENTIALS = (
+    "FUNPAY_GOLDEN_KEY",
+    "PLAYEROK_ACCESS_TOKEN",
+    "GGSEL_API_KEY",
+    "GGSEL_V2_API_KEY",
+    "GGSEL_SELLER_ID",
+)
 
 
 def deny_network(event: str, args: tuple[object, ...]) -> None:

@@ -39,4 +39,4 @@ jobs:
         run: |
           python -m venv /tmp/aiosellers-wheel
           /tmp/aiosellers-wheel/bin/pip install dist/*.whl
-          /tmp/aiosellers-wheel/bin/python -I -c "import aiosellers; from aiosellers import FunPay, Playerok, GGsel, SellerHub; assert 'site-packages' in aiosellers.__file__"
+          /tmp/aiosellers-wheel/bin/python -I -c "import aiosellers; from aiosellers import FunPay, Playerok, GGsel, GGselV2, GGselV2Config, SellerHub; assert 'site-packages' in aiosellers.__file__"

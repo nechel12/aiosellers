@@ -24,7 +24,8 @@ class GGselClientConfig:
         max_concurrent_handlers: How many handlers of one event run in parallel
         poll_interval: Seconds between polling ticks
         state: Optional store for chat cursors and dedup windows across restarts
-        proxy: Proxy URL passed through to tls_requests
+        proxy: Proxy URL passed through to the respective HTTP clients
+        v2_api_key: Optional separate V2 key; otherwise explicit api_key or environment
     """
 
     api_key: str | None = field(default=None, repr=False)
@@ -40,3 +41,4 @@ class GGselClientConfig:
     poll_interval: float = 5.0
     state: StateStore | None = None
     proxy: str | None = field(default=None, repr=False)
+    v2_api_key: str | None = field(default=None, repr=False)

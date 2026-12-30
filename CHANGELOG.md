@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- GGsel Seller API V2: 47 documented operations for offers, inventory,
+  options and variants, categories, background jobs, buyer and pre-purchase
+  chats, and advertising.
+- Independent `GGselV2` client using API-key header authentication, plus
+  the `GGsel(...).v2` namespace. V1 login, existing methods and event
+  streams are unchanged.
+- Typed V2 request/response models, acknowledgement and pagination checks,
+  and a read-only offer-list example. Mutating requests are not retried
+  automatically.
+
 ## [0.6.0] - 2026-12-30
 
 ### Fixed

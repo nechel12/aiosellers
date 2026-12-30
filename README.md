@@ -46,7 +46,7 @@ a multi-account event stream and persistent listener state.
 Stack: **Python 3.12+**, asyncio, Pydantic v2, TLS requests, websockets and
 SQLite. The library connects to the platforms directly: FunPay over HTTP forms and
 HTML parsing, PlayerOK over GraphQL and WebSocket subscriptions, GGsel over the
-official Seller API V1. The library does not collect telemetry or require a
+official Seller API V1 and V2. The library does not collect telemetry or require a
 separate server or proxy service.
 
 > Status: pre-1.0. Tests cover the core, transports, and event listeners.
@@ -221,6 +221,32 @@ populated after the client starts, and `client.products.update_price()` /
 `update_prices()` return a task id that can be checked with
 `client.products.task_status()`.
 
+### GGsel V2
+
+For offers, inventory, options, advertising and newer chat methods, use the
+[official Seller API V2](https://seller.ggsel.com/docs/v2/seller-api-v-2).
+V2 keys go directly into the Authorization header; ApiLogin and a seller ID
+are not required by the standalone client. Set `GGSEL_V2_API_KEY` (or
+`GGSEL_API_KEY` for a shared key).
+
+```python
+import asyncio
+from aiosellers import GGselV2
+
+async def main():
+    async with GGselV2() as client:
+        page = await client.offers.list(page=1, limit=5)
+        for offer in page.data:
+            print(offer.id, offer.title_ru, offer.status)
+
+asyncio.run(main())
+```
+
+Existing V1 clients can also use `client.v2`; set `v2_api_key` in
+`GGselClientConfig` for a separate credential. Explicit per-account keys
+take precedence over global environment variables. See the [V2 method list,
+authentication and safety notes](https://github.com/nechel12/aiosellers/blob/main/docs/GGSEL_V2.md).
+
 ## Multi-account hub
 
 `SellerHub` runs several FunPay, PlayerOK, and GGsel sessions together and merges
@@ -339,12 +365,14 @@ backtest example prints history from the API, not an offline simulation.
 | [`funpay_reviews.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_reviews.py) | Log new reviews; optional review replies |
 | [`funpay_backtest.py`](https://github.com/nechel12/aiosellers/blob/main/examples/funpay_backtest.py) | Read existing chat history from the API and print events |
 | [`ggsel_account.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_account.py) | Balance and receipts |
+| [`ggsel_v2_offers.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_v2_offers.py) | Read-only V2 offer list |
 | [`ggsel_bot.py`](https://github.com/nechel12/aiosellers/blob/main/examples/ggsel_bot.py) | Log chat events and sales; optional chat replies |
 
 ```bash
 uv run python examples/playerok_account.py
 uv run python examples/funpay_account.py
 uv run python examples/ggsel_account.py
+uv run python examples/ggsel_v2_offers.py
 ```
 
 ## Development Status: PlayerOK
@@ -387,8 +415,9 @@ or live platform response is covered.
 | **Reviews**             |    ✅    |     ✅      |
 | **Event Feed**          |    ✅    |     ✅      |
 
-The adapter does not support Offer API V2 (creating and editing offers) or
-the legacy XML endpoint `/xml/shop_search.asp`.
+The separate V2 client implements the 47 operations listed in the [V2
+reference](https://github.com/nechel12/aiosellers/blob/main/docs/GGSEL_V2.md).
+The XML endpoint `/xml/shop_search.asp` is not implemented.
 
 ## Limitations
 
@@ -396,7 +425,8 @@ the legacy XML endpoint `/xml/shop_search.asp`.
   HTTP forms, GraphQL, and WebSocket feeds. Changes to these interfaces may
   affect compatibility. See the
   [CHANGELOG](https://github.com/nechel12/aiosellers/blob/main/CHANGELOG.md).
-- GGsel is implemented against Seller API V1 only.
+- GGsel automatic event listeners use V1. V2 chat and advertising operations
+  are explicit API calls.
 - The library does not deploy, schedule, scale, or supervise bots.
 - Platform operators set their terms of use, rate limits, and account
   enforcement policies.

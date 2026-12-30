@@ -52,7 +52,8 @@ uv run python examples/ggsel_account.py
   artifacts.
 - With locked dependencies, CI runs Ruff lint and format checks,
   mypy (including examples), and offline pytest on Python 3.12, 3.13, and 3.14.
-  CI requires at least 74% line coverage and 51% branch coverage.
+  CI requires at least 74% line coverage and 51% branch coverage. The GGsel V2
+  package also has its own floors of 95% line and 85% branch coverage.
   It also builds and smoke-tests the wheel under Python 3.12.
 
 ## Adding a platform adapter

@@ -31,7 +31,7 @@ from .core import (
     event_kind,
 )
 from .funpay import FunPay, FunPayClientConfig
-from .ggsel import GGsel, GGselClientConfig
+from .ggsel import GGsel, GGselClientConfig, GGselV2, GGselV2Config
 from .playerok import Playerok, PlayerokClientConfig
 
 __all__ = [
@@ -45,6 +45,8 @@ __all__ = [
     "FunPayClientConfig",
     "GGsel",
     "GGselClientConfig",
+    "GGselV2",
+    "GGselV2Config",
     "HubEvent",
     "HubEventData",
     "MediaPathNotAllowedError",
