@@ -70,8 +70,8 @@ Set `error_policy="raise"` to propagate a listener exception and stop all
 streams (appropriate for a single-session worker). Use `error_policy="yield"`
 to receive an `EventKind.ERROR` for the affected session while others continue.
 In Python, `event.error` retains the original exception. The default `"log"`
-logs a safe exception type rather than a raw exception/traceback. Use `contextlib.aclosing()` to close the stream
-explicitly on early exit.
+logs the exception class rather than its message or traceback. Use
+`contextlib.aclosing()` to close the stream explicitly on early exit.
 
 ```python
 from contextlib import aclosing
@@ -112,8 +112,8 @@ from aiosellers.funpay import FunPay, FunPayClientConfig
 - `client.account` — profile and runner identity.
 - `client.chats` — chat shortcuts and message history.
 - `client.orders` — sales, purchases and order cards. Paginated `list()`
-  returns a server page and a continuation cursor: its limit is a soft page-size
-  bound when continuation exists; use `iter(limit=...)` for a total item cap.
+  returns the whole server page and its continuation cursor, even when the page
+  exceeds a positive limit. Use `iter(limit=...)` for an exact total cap.
 - `client.lots` — own lots and lot management.
 - `client.categories` — categories and subcategories.
 - `client.finance` — balance, transactions and wallets. As for orders, a
@@ -188,9 +188,9 @@ from aiosellers.ggsel import GGsel, GGselClientConfig
 - `client.listen(...)` and `client.start_polling(...)`, both accept listener
   limits (`chats_page_size`, `history_limit`, `sales_top`, ...).
 
-GGsel uses Seller API V1 with a signed login, token refresh and polling. There
-are no webhooks; a configured `StateStore` keeps chat/sale/review cursors across
-restarts. An unfinished message backlog is persisted and polled even if
+GGsel uses Seller API V1 with a signed login and token refresh. Its listener
+polls chats, sales and reviews rather than using webhooks. A configured
+`StateStore` keeps cursors across restarts. An unfinished message backlog is persisted and polled even if
 chat metadata is unchanged. For sales/reviews, the retention window is at least
 the configured active polling window, so a deliberately small state_limit is
 a target, not a hard cap on those two dedup windows. An older state that already
@@ -198,7 +198,7 @@ discarded IDs may require application deduplication during its first refill.
 
 Price changes return an asynchronous task ID. A missing task ID is an error;
 the cached product price remains the last confirmed value. Check the task
-result, then call Product.refresh() before regarding the price as applied.
+result, then call `Product.refresh()` before regarding the price as applied.
 
 ## Errors and reliability
 

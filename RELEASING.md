@@ -54,14 +54,20 @@ On Windows, use a temporary directory and the `Scripts\python.exe` /
 
 ## Signed tags
 
-Release tags `v0.3.3` and `v0.3.4` were signed with the SSH key published in
+Release tags `v0.3.3`, `v0.3.4` and `v0.5.0` were signed with the SSH key published in
 `docs/release-signing-key.pub` (fingerprint
 `SHA256:9nn6n/ESaUSqHp5rXqGsQ8JC/xzmLpacaAppN2etg/E`). The private key is kept
 outside the repository and is never used for repository access. The published
 tags `v0.3.5`–`v0.3.7` are unsigned. Sign and verify new release tags rather
 than replacing existing published tags.
 
-Create a signed tag without changing the repository configuration:
+Before pushing the tag, decide whether to publish to PyPI. A push of a matching
+signed version tag publishes automatically when the repository variable
+`PYPI_PUBLISH` is `true` and Trusted Publishing is available. If only a GitHub
+Release is intended, confirm the variable is unset or false first.
+
+Create a signed tag on the checked-out, tested release commit on `main`
+without changing the repository configuration:
 
 ```sh
 git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/aiosellers-release" \
