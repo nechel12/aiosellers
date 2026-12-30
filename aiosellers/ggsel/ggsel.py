@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, fields
@@ -77,16 +76,14 @@ class GGsel:
         self.reviews = ReviewAPI(self)
         self.sales = SaleAPI(self)
         # Keep V1 and V2 credentials, connection pools and lifecycles independent.
+        # Explicit per-account credentials take precedence over a global
+        # environment key, which may belong to a different seller.
         # Constructing V1 clients must not require V2 permission or contact V2.
         self.v2 = GGselV2(
             GGselV2Config(
-                api_key=(
-                    config.v2_api_key
-                    if config.v2_api_key is not None
-                    else os.getenv("GGSEL_V2_API_KEY") or config.api_key
-                ),
+                api_key=(config.v2_api_key if config.v2_api_key is not None else config.api_key),
                 base_url=config.base_url,
-                locale=config.locale.split("-")[0],
+                locale=config.locale.split("-")[0].lower(),
                 request_timeout=config.request_timeout,
                 proxy=config.proxy,
                 user_agent=config.user_agent,
@@ -174,15 +171,17 @@ class GGsel:
             self._listeners.clear()
             self._transport = None
             self._raw = None
-            await asyncio.gather(*(listener.control.aclose() for listener in listeners))
-            if self._use_identity_map:
-                self._identity_maps.chats.clear()
-                self._identity_maps.products.clear()
             try:
-                if transport is not None:
-                    await transport.close()
+                await asyncio.gather(*(listener.control.aclose() for listener in listeners))
             finally:
-                await self.v2.close()
+                if self._use_identity_map:
+                    self._identity_maps.chats.clear()
+                    self._identity_maps.products.clear()
+                try:
+                    if transport is not None:
+                        await transport.close()
+                finally:
+                    await self.v2.close()
 
     def listen(
         self,

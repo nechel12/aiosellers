@@ -31,7 +31,9 @@ class ProductInput(BaseModel):
 
 
 def _products_body(products: Sequence[ProductInput | Mapping[str, object]]) -> JsonObject:
-    if not isinstance(products, Sequence) or isinstance(products, (str, bytes)):
+    if not isinstance(products, Sequence) or isinstance(
+        products, (str, bytes, bytearray, memoryview)
+    ):
         raise ValueError("products must be a sequence of product objects")
     return {"products": [ProductInput.model_validate(item).model_dump() for item in products]}
 
@@ -40,7 +42,8 @@ def _archive_body(product_ids: Sequence[int] | None, delete_all: DeleteAll | Non
     if delete_all is not None and delete_all not in ("true", "false"):
         raise ValueError('delete_all must be the documented string "true" or "false"')
     if product_ids is not None and (
-        not isinstance(product_ids, Sequence) or isinstance(product_ids, (str, bytes))
+        not isinstance(product_ids, Sequence)
+        or isinstance(product_ids, (str, bytes, bytearray, memoryview))
     ):
         raise ValueError("product_ids must be an array of IDs")
     ids = None if product_ids is None else [positive_id(value) for value in product_ids]

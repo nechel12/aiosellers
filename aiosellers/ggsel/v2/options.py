@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Sequence
-from typing import ClassVar, Generic, Literal, Self, TypeVar
+from typing import Annotated, ClassVar, Generic, Literal, Self, TypeVar
 
-from pydantic import ConfigDict, FiniteFloat, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, model_validator
 
 from .jobs import JobEnqueued
 from .transport import V2Transport
@@ -23,6 +23,7 @@ OptionType = Literal["text", "multiline_text", "check_box", "radio_button"]
 OptionStatus = Literal["active", "archived", "hidden"]
 Visibility = Literal["active", "hidden"]
 DeleteAll = Literal["true", "false"]
+InputId = Annotated[int, Field(strict=True, gt=0)]
 
 
 class _Model(V2Model):
@@ -65,7 +66,11 @@ class _Data(_Model, Generic[T]):
 
 
 class ArchiveOptionsResult(_Model):
-    """The archive-options response does not mark its properties required."""
+    """The archive-options response does not mark its properties required.
+
+    If success and job_id are both absent, archival has not been confirmed.
+    A job_id alone does not confirm that an asynchronous job has completed.
+    """
 
     success: bool | None = None
     job_id: str | None = None
@@ -75,6 +80,11 @@ ArchiveVariantsResult = JobEnqueued
 
 
 class _Input(_Model):
+    # Unknown response fields are retained, but mutating request payloads must
+    # not forward arbitrary or output-only fields to the server. Revalidate
+    # reusable model instances too, in case the caller has edited one.
+    model_config = ConfigDict(extra="forbid", strict=True, revalidate_instances="always")
+
     # Optional is not the same as nullable. The request documents mark
     # properties optional; except for documented nullable fields, explicit
     # null is not permitted. Dump only properties the caller actually set.
@@ -93,7 +103,7 @@ class OptionInput(_Input):
 
     _nullable_fields: ClassVar[frozenset[str]] = frozenset({"comment_en"})
 
-    id: int | None = None
+    id: InputId | None = None
     type: OptionType | None = None
     status: OptionStatus | None = None
     has_splitted_products: bool | None = None
@@ -107,9 +117,14 @@ class OptionInput(_Input):
 
 
 class VariantInput(_Input):
-    """One create/update variant; omit id to create a record."""
+    """One create/update variant; omit id to create a record.
 
-    id: int | None = None
+    The published request schema uses is_default (and the variants wrapper).
+    Some documentation examples instead show default (and options); these
+    conflicting example spellings are not sent as alternative wire fields.
+    """
+
+    id: InputId | None = None
     title_ru: str | None = None
     title_en: str | None = None
     price: int | FiniteFloat | None = None
@@ -121,7 +136,7 @@ class VariantInput(_Input):
 
 
 class VisibilityInput(_Input):
-    id: int
+    id: InputId
     status: Visibility
 
 
@@ -159,7 +174,7 @@ def _archive_body(
 ) -> JsonObject:
     body: JsonObject = {}
     if ids is not None:
-        if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes)):
+        if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes, bytearray, memoryview)):
             raise ValueError(f"{ids_key} must contain integers")
         body[ids_key] = [positive_id(value) for value in ids]
     if delete_all is not None and delete_all not in ("true", "false"):

@@ -223,6 +223,12 @@ def test_advertising_official_method_path_body_and_response(
         ("rename_template", (True,), {"name": "x"}),
         ("add_offers", (21, []), {}),
         ("add_offers", (21, [1] * 501), {}),
+        ("add_offers", (21, {11: 0.1, 12: 0.2}), {}),
+        ("add_offers", (21, {11, 12}), {}),
+        ("remove_offers", (21, b"12"), {}),
+        ("remove_offers", (21, bytearray(b"12")), {}),
+        ("delete_templates", ("12",), {}),
+        ("delete_templates", (memoryview(b"12"),), {}),
         ("remove_offers", (21, [False]), {}),
         ("delete_templates", ([0],), {}),
         ("delete_templates", ([1] * 501,), {}),
@@ -233,6 +239,8 @@ def test_advertising_official_method_path_body_and_response(
         ("create_bids", (), {"offer_ids": [11], "template_id": 21, "sum": 1, "period": PERIOD}),
         ("create_bids", (), {"offer_ids": [11], "period": PERIOD}),
         ("create_bids", (), {"offer_ids": [1] * 251, "sum": 1, "period": PERIOD}),
+        ("create_bids", (), {"offer_ids": [11, 11], "sum": 1, "period": PERIOD}),
+        ("create_bids", (), {"offer_ids": {11: 0.1, 12: 0.2}, "sum": 1, "period": PERIOD}),
         ("create_bids", (), {"template_id": 21, "sum": 1, "period": PERIOD}),
         (
             "create_bids",
@@ -316,3 +324,11 @@ def test_advertising_boundary_maximum_is_accepted():
     api, transport = api_for({"data": {"added_offer_ids": [], "skipped": []}})
     asyncio.run(api.add_offers(21, list(range(1, 501))))
     transport.request.assert_awaited_once()
+
+
+def test_advertising_duplicate_guard_is_specific_to_paid_bid_creation():
+    api, transport = api_for({"data": {"added_offer_ids": [11], "skipped": []}})
+    asyncio.run(api.add_offers(21, [11, 11]))
+    transport.request.assert_awaited_once_with(
+        "POST", "advertising/templates/21/items", json_body={"offer_ids": [11, 11]}
+    )

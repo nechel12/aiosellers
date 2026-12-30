@@ -40,8 +40,12 @@ async def main():
         page = await client.v2.offers.list(limit=5)      # V2
 ```
 
-Use `GGselClientConfig(v2_api_key=...)` or `GGSEL_V2_API_KEY` for a separate
-V2 credential. Otherwise the V1 API key is reused for V2 authorization.
+Use `GGselClientConfig(v2_api_key=...)` for a separate V2 credential when
+configuring individual accounts. Otherwise an explicitly configured
+`api_key` is reused for V2 authorization. Only clients without either
+explicit key fall back to `GGSEL_V2_API_KEY` or `GGSEL_API_KEY`, in that
+order. A global environment variable must not silently override an
+explicit key for a different seller.
 Closing the V1 context also closes the independent V2 transport. V2-only
 keys must use `GGselV2`, since starting `GGsel` still authenticates V1.
 The existing V1 event listener, `SellerHub` and `SellerSession` retain their
@@ -118,7 +122,9 @@ operations, not a claim that every possible real-world response was tested.
   next call. `pagination.resume_cursor(previous)` preserves the old cursor
   if a response has no next cursor. Message history uses before/after IDs
   and explicit older/newer flags. There is no automatic V2 event stream or
-  persistent V2 checkpoint yet.
+  persistent V2 checkpoint yet. Filtering buyer chats by offer IDs or buyer
+  email is limited to the latest 1,000 matching orders, according to the
+  official documentation; older chats may be omitted even with new messages.
 - V2 offers, stocked products (individual fulfillment entries), options,
   variants and asynchronous jobs are different resources. The documentation
   describes some chat and advertising offer IDs as public GGsel goods IDs,
@@ -139,6 +145,11 @@ operations, not a claim that every possible real-world response was tested.
   examples omit `instructions_ru/en` despite their required annotations;
   the wrapper allows omission. The PATCH examples are partial updates.
   Follow actual server validation if a documented example and schema differ.
+- Option and variant mutations accept only documented writable fields
+  and positive IDs. The official variant update schema uses the
+  `variants` wrapper and `is_default`, although its examples use
+  `options` and `default`. The client follows the schema and rejects
+  the contradictory field spelling rather than silently sending it.
 - Standard chat sends accept the optional documented `Idempotency-Key`
   header. Pre-purchase sends require a caller-supplied UUIDv4 `input_id` and
   accept the documented 200 replay or 201 new response. The transport does
@@ -146,8 +157,9 @@ operations, not a claim that every possible real-world response was tested.
   reconciliation/retry of the *same* message.
 - Advertising cost calculation is a separate operation. `create_bids()` can
   spend money; invoke it only after confirming the offer/template, amount and
-  period. Template updates preserve per-offer results such as skipped items
-  and partial errors.
+  period. Explicit paid offer IDs must form a sequence without duplicates.
+  Template updates preserve per-offer results such as skipped items and
+  partial errors.
 
 ## Errors and security
 
@@ -163,8 +175,9 @@ fail if the server responds with an unexpected format; absence of a parsed
 receipt is not proof that a write did not happen.
 
 Stock values and chat contents are sensitive. Avoid logging whole API
-responses, Pydantic validation details, or credential-bearing URLs. V2
-models preserve unknown response fields for forward compatibility; do not
+responses or Pydantic validation details. HTTPX request logs can include
+query parameters (including buyer email); restrict those logs appropriately.
+V2 models preserve unknown response fields for forward compatibility; do not
 assume those fields contain no private data.
 
 Real credentials, purchases, advertising spend, stock changes and messages
@@ -176,6 +189,9 @@ synthetic HTTP responses were used instead.
 - Для ключа только V2 используйте `GGselV2()`; задайте
   `GGSEL_V2_API_KEY`. Идентификатор продавца и вход через V1 не нужны.
   Для совместной работы доступны прежний `GGsel()` и его `client.v2`.
+  При нескольких аккаунтах задавайте `v2_api_key` отдельно для каждого.
+  Если он не указан, используется явно заданный `api_key`; переменные
+  окружения применяются только при отсутствии обоих явных ключей.
 - Таблица выше перечисляет 47 операций, описанных в официальной V2
   документации. Товары V1 (`client.products`) и складские записи V2
   (`client.v2.inventory`) не следует путать. В чатах и рекламе API может

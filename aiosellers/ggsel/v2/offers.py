@@ -184,7 +184,9 @@ class _OfferResponse(V2Model):
 
 
 def _offer_ids(offer_ids: Sequence[int]) -> list[int]:
-    if not isinstance(offer_ids, Sequence) or isinstance(offer_ids, (str, bytes)):
+    if not isinstance(offer_ids, Sequence) or isinstance(
+        offer_ids, (str, bytes, bytearray, memoryview)
+    ):
         raise ValueError("offer_ids must be an array of IDs")
     ids = [positive_id(value) for value in offer_ids]
     if not 1 <= len(ids) <= 100:

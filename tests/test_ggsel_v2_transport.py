@@ -96,6 +96,59 @@ def test_combined_v1_v2_separate_credentials_and_close():
     run(test)
 
 
+@pytest.mark.parametrize(
+    "explicit,override,expected_key",
+    [
+        ("seller-one", None, "seller-one"),
+        ("seller-two", None, "seller-two"),
+        ("seller-one", "seller-one-v2", "seller-one-v2"),
+        (None, None, "environment-v2"),
+    ],
+)
+def test_explicit_account_credentials_override_global_v2_key(explicit, override, expected_key):
+    async def test():
+        with patch.dict(
+            os.environ, {"GGSEL_API_KEY": "environment-v1", "GGSEL_V2_API_KEY": "environment-v2"}
+        ):
+            client = GGsel(GGselClientConfig(api_key=explicit, v2_api_key=override, locale="EN-US"))
+            transport, calls = mock_transport(httpx.Response(200, json=_PAGE))
+            client.v2._transport._http_transport = transport._http_transport
+            try:
+                assert (await client.v2.offers.list()).data == []
+                assert calls[0].headers["Authorization"] == expected_key
+                assert calls[0].headers["locale"] == "en"
+            finally:
+                await client.close()
+
+    run(test)
+
+
+def test_combined_client_closes_both_transports_if_listener_cleanup_fails():
+    async def test():
+        from unittest.mock import Mock
+
+        client = GGsel(GGselClientConfig(api_key="v1-fixture", seller_id=123))
+        v1 = AsyncMock()
+        v1.seller_id = 123
+        transport, calls = mock_transport(httpx.Response(200, json=_PAGE))
+        client.v2._transport._http_transport = transport._http_transport
+        listener = Mock()
+        listener.control.aclose = AsyncMock(side_effect=RuntimeError("listener failed"))
+        with patch("aiosellers.ggsel.ggsel.GGselTransport", return_value=v1):
+            await client.start()
+            assert (await client.v2.offers.list()).data == []
+            client._listeners.add(listener)
+            with pytest.raises(RuntimeError, match="listener failed"):
+                await client.close()
+        assert len(calls) == 1
+        listener.control.stop.assert_called_once()
+        v1.close.assert_awaited_once()
+        assert client.v2._transport._client is None
+        assert client._transport is None
+
+    run(test)
+
+
 def test_standalone_key_fallback_and_reopen():
     async def test():
         transport, calls = mock_transport(httpx.Response(204), GGselV2Config())

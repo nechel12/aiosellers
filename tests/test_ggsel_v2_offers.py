@@ -176,7 +176,16 @@ class V2OfferContractTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     await self.offers.get(value)
-        for ids in ([], [True], [0], list(range(1, 102)), {1: "x"}, "123"):
+        for ids in (
+            [],
+            [True],
+            [0],
+            list(range(1, 102)),
+            {1: "x"},
+            "123",
+            bytearray(b"1"),
+            memoryview(b"1"),
+        ):
             with self.subTest(ids=ids):
                 with self.assertRaises(ValueError):
                     await self.offers.batch_pause(ids)
@@ -300,6 +309,8 @@ class V2OfferContractTests(unittest.IsolatedAsyncioTestCase):
             {"delete_all": True},
             {"delete_all": "true", "product_ids": [4]},
             {"product_ids": [True]},
+            {"product_ids": bytearray(b"1")},
+            {"product_ids": memoryview(b"1")},
         ):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):

@@ -182,6 +182,10 @@ def _positive_id(value: int, name: str) -> int:
 
 
 def _ids(values: Sequence[int], name: str, *, minimum: int, maximum: int) -> list[int]:
+    if not isinstance(values, Sequence) or isinstance(
+        values, (Mapping, str, bytes, bytearray, memoryview)
+    ):
+        raise ValueError(f"{name} must be a sequence of integer identifiers")
     if not minimum <= len(values) <= maximum:
         raise ValueError(f"{name} must contain between {minimum} and {maximum} identifiers")
     return [_positive_id(value, name) for value in values]
@@ -269,7 +273,12 @@ class AdvertisingAPI:
         else:
             if offer_ids is None or sum is None:
                 raise ValueError("provide template_id or offer_ids with sum")
-            body["offer_ids"] = _ids(offer_ids, "offer_ids", minimum=1, maximum=250)
+            ids = _ids(offer_ids, "offer_ids", minimum=1, maximum=250)
+            # This operation commits advertising spend; reject ambiguous
+            # duplicate targets rather than assume the server deduplicates.
+            if len(set(ids)) != len(ids):
+                raise ValueError("offer_ids must not contain duplicates when creating paid bids")
+            body["offer_ids"] = ids
             body["sum"] = _money(sum, "sum")
         response = await self._transport.request(
             "POST", "advertising/bids", json_body=body, expected=201

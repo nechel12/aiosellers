@@ -204,6 +204,60 @@ async def test_invalid_bodies_never_reach_transport(client):
         await api.archive(42, delete_all=True)
     with pytest.raises(ValueError):
         await api.archive_variants(42, 7, option_variant_ids=[True])
+    for binary_ids in (bytearray(b"1"), memoryview(b"1")):
+        with pytest.raises(ValueError):
+            await api.archive(42, option_ids=binary_ids)
+        with pytest.raises(ValueError):
+            await api.archive_variants(42, 7, option_variant_ids=binary_ids)
+    request.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_mutations_reject_unknown_fields_and_nonpositive_ids(client):
+    api, request = client
+    for bad in (
+        {"id": 0, "title_ru": "text"},
+        {"id": -1},
+        {"variants": []},
+        {"output_only_field": True},
+    ):
+        with pytest.raises(ValidationError):
+            await api.create_many(42, [bad])
+    for bad in (
+        {"id": 0},
+        {"id": -9},
+        {"default": True},  # Examples conflict with the formal is_default schema.
+        {"sold_products_count": 0},
+    ):
+        with pytest.raises(ValidationError):
+            await api.create_or_update_variants(42, 7, [bad])
+    for bad in (
+        {"id": 0, "status": "active"},
+        {"id": -1, "status": "hidden"},
+        {"id": 7, "status": "active", "title_ru": "unrequested edit"},
+    ):
+        with pytest.raises(ValidationError):
+            await api.batch_update_visibility(42, [bad])
+        with pytest.raises(ValidationError):
+            await api.batch_update_variants_visibility(42, 7, [bad])
+    request.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_mutable_input_models_revalidated_before_transport(client):
+    api, request = client
+    option = OptionInput(type="text")
+    option.id = 0
+    with pytest.raises(ValidationError):
+        await api.create_many(42, [option])
+    variant = VariantInput(price=1)
+    variant.id = -1
+    with pytest.raises(ValidationError):
+        await api.create_or_update_variants(42, 7, [variant])
+    visibility = VisibilityInput(id=1, status="active")
+    visibility.id = 0
+    with pytest.raises(ValidationError):
+        await api.batch_update_visibility(42, [visibility])
     request.assert_not_awaited()
 
 

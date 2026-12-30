@@ -243,7 +243,8 @@ asyncio.run(main())
 ```
 
 Existing V1 clients can also use `client.v2`; set `v2_api_key` in
-`GGselClientConfig` for a separate credential. See the [V2 method list,
+`GGselClientConfig` for a separate credential. Explicit per-account keys
+take precedence over global environment variables. See the [V2 method list,
 authentication and safety notes](https://github.com/nechel12/aiosellers/blob/main/docs/GGSEL_V2.md).
 
 ## Multi-account hub

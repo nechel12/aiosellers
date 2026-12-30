@@ -25,8 +25,9 @@ import aiosellers
 - The new Seller API V2 namespaces do not replace the V1 client. Existing
   V1 methods and listener behavior remain available.
 - Use `GGselV2` for V2-only keys; for both APIs use `client.v2` on a
-  started V1 client and configure a separate `v2_api_key` or
-  `GGSEL_V2_API_KEY` if needed.
+  started V1 client and configure a separate `v2_api_key` if needed.
+  An explicit `api_key` takes precedence over environment variables;
+  use `GGSEL_V2_API_KEY` for clients configured using the environment.
 - Product listings in V1 and V2 fulfillment inventory are distinct. See
   [V2 documentation](GGSEL_V2.md) for IDs and asynchronous operation results.
 
