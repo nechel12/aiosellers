@@ -29,7 +29,7 @@ content even from private reports.
 In scope:
 
 - Credential handling: FunPay `golden_key`, PlayerOK `access_token`, GGsel
-  `api_key`/`seller_id`, login signing, token caching and refresh.
+  `api_key`/`seller_id`, V2 API key header, login signing, token caching and refresh.
 - Transport security: TLS verification, redirects, retries, rate limiting and
   request signing.
 - The PlayerOK download host allowlist and requests to user-supplied URLs.
@@ -83,6 +83,13 @@ non-public addresses, but callers should still validate untrusted URLs before
 passing them. The TLS library performs its own DNS resolution, so a hostname
 that changes between the check and the request remains outside the library's
 control; use an allowlist at the application boundary when URLs are untrusted.
+
+V2 uses a separate HTTPS client with redirect following and system proxy
+discovery disabled. An explicit proxy and custom HTTPS endpoints are trusted
+configuration. Store the API key separately if its V2 permissions differ
+from V1. Stock values, chat data and attachment URLs are sensitive; do not
+log entire response models or validation details. GET retries are bounded;
+write outcomes may be uncertain and are never retried automatically.
 
 ## Safe harbor
 

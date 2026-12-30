@@ -45,7 +45,7 @@
 
 Стек: **Python 3.12+**, asyncio, Pydantic v2, TLS-запросы, websockets и SQLite.
 Библиотека общается с площадками напрямую: FunPay — HTTP-формы и разбор HTML,
-PlayerOK — GraphQL и WebSocket-подписки, GGsel — официальный Seller API V1.
+PlayerOK — GraphQL и WebSocket-подписки, GGsel — официальные Seller API V1 и V2.
 Библиотека не требует отдельного сервера или прокси-сервиса и не собирает
 телеметрию.
 
@@ -222,6 +222,30 @@ asyncio.run(main())
 проверить через
 `client.products.task_status()`.
 
+### GGsel V2
+
+Для работы с предложениями, складскими записями, опциями, рекламой и новыми
+методами чатов доступен [официальный Seller API V2](https://seller.ggsel.com/docs/v2/seller-api-v-2).
+Самостоятельному клиенту V2 не нужны ID продавца и вход через ApiLogin.
+Задайте `GGSEL_V2_API_KEY` или `GGSEL_API_KEY`, если ключ подходит обеим версиям.
+
+```python
+import asyncio
+from aiosellers import GGselV2
+
+async def main():
+    async with GGselV2() as client:
+        page = await client.offers.list(page=1, limit=5)
+        for offer in page.data:
+            print(offer.id, offer.title_ru, offer.status)
+
+asyncio.run(main())
+```
+
+В существующем клиенте V1 доступен `client.v2`. Для отдельного ключа
+задайте `v2_api_key` в `GGselClientConfig`.
+[Методы V2, авторизация и ограничения](docs/GGSEL_V2.md).
+
 ## Хаб для нескольких аккаунтов
 
 `SellerHub` запускает несколько сессий FunPay, PlayerOK и GGsel и объединяет
@@ -346,12 +370,14 @@ asyncio.run(main())
 | [`funpay_reviews.py`](examples/funpay_reviews.py) | Новые отзывы; ответы по флагу |
 | [`funpay_backtest.py`](examples/funpay_backtest.py) | Печать истории чата через API |
 | [`ggsel_account.py`](examples/ggsel_account.py) | Баланс и чеки |
+| [`ggsel_v2_offers.py`](examples/ggsel_v2_offers.py) | Список предложений V2 без изменений |
 | [`ggsel_bot.py`](examples/ggsel_bot.py) | События чатов и новые продажи; ответы по флагу |
 
 ```bash
 uv run python examples/playerok_account.py
 uv run python examples/funpay_account.py
 uv run python examples/ggsel_account.py
+uv run python examples/ggsel_v2_offers.py
 ```
 
 ## Статус разработки: PlayerOK
@@ -394,15 +420,16 @@ uv run python examples/ggsel_account.py
 | **Reviews**             |    ✅    |     ✅      |
 | **Event Feed**          |    ✅    |     ✅      |
 
-Не поддерживаются: Offer API V2 (создание и редактирование предложений) и
-устаревший XML-эндпоинт `/xml/shop_search.asp`.
+Отдельный клиент V2 реализует 47 операций из [списка методов](docs/GGSEL_V2.md).
+XML-эндпоинт `/xml/shop_search.asp` не реализован.
 
 ## Ограничения
 
 - Адаптеры FunPay и PlayerOK используют неофициальные интерфейсы сайтов:
   HTTP-формы, GraphQL и WebSocket-потоки. Изменения этих интерфейсов могут
   нарушить совместимость. См. [CHANGELOG](CHANGELOG.md).
-- Адаптер GGsel поддерживает только Seller API V1.
+- Автоматический слушатель GGsel использует V1. Методы чатов и рекламы V2
+  вызываются явно.
 - Библиотека не управляет развёртыванием, планированием,
   масштабированием или контролем работы ботов.
 - Площадки устанавливают правила использования, ограничения частоты

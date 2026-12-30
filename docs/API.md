@@ -200,6 +200,16 @@ Price changes return an asynchronous task ID. A missing task ID is an error;
 the cached product price remains the last confirmed value. Check the task
 result, then call `Product.refresh()` before regarding the price as applied.
 
+### GGsel Seller API V2
+
+Use `GGselV2(api_key)` or `GGselV2(GGselV2Config(...))` as a standalone
+async client; no seller ID or V1 login required. An existing `GGsel` client
+also exposes `client.v2`. The two versions have independent transports.
+The V2 namespace includes `offers`, `inventory`, `options`, `categories`,
+`jobs`, `chats`, `pre_purchase_chats` and `advertising`.
+See [GGSEL_V2.md](GGSEL_V2.md) for all 47 mapped methods, response contracts,
+authorization, pagination and confirmation semantics.
+
 ## Errors and reliability
 
 Catch `AuthError`, `ConfigurationError`, `RateLimitedError`, and

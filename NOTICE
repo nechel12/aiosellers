@@ -8,7 +8,7 @@ license text and its copyright notices are preserved in LICENSE.
 
 This fork adds, relative to upstream:
 
-- the GGsel Seller API V1 adapter;
+- the GGsel Seller API V1 and V2 adapters;
 - `SellerHub` — one normalized `HubEvent` stream across several accounts, with
   a per-session `platform`/`session_id`;
 - durable listener state through `StateStore` / `SQLiteStateStore`;
